@@ -1,51 +1,43 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-/**
- * Starting points for a guest's own review.
- *
- * Assembled from small pools and shuffled per visit rather than offered as a
- * fixed list, for two reasons: Google filters out reviews whose text matches
- * other reviews word for word, and a guest is likelier to make a line their own
- * when it does not read like a form letter. Every phrase is something true of
- * the room — PS5s, big screens, bean bags, per-bay pricing — so a guest is
- * never handed a claim they cannot stand behind.
- */
-const OPENERS = [
-  'Had a great time at LVL UP.',
-  'Really fun evening at LVL UP.',
-  'Went to LVL UP with friends and loved it.',
-  'Good place to play PS5 in Nadiad.',
-  'Tried LVL UP for the first time today.',
-];
-const MIDDLES = [
-  'The PS5 setup and the big screen made every match feel intense.',
-  'Bean bags, big screen, four controllers, everyone got to play.',
-  'Controllers were clean and everything was ready when we sat down.',
-  'Plenty of games to pick from and the staff helped us get started.',
-  'One price for the whole bay, so it worked out cheap for our group.',
-];
-const CLOSERS = [
-  'Will definitely come back.',
-  'Coming back next weekend.',
-  'Recommended for anyone who likes gaming.',
-  'Perfect for a hangout with friends.',
-  'Worth it.',
-];
+import type { ReviewLine, ReviewTag } from '@/content/review-lines';
 
-const shuffle = <T,>(items: T[]) => {
-  const out = [...items];
+type Props = {
+  lines: ReviewLine[];
+  tags: { id: ReviewTag; label: string }[];
+  reviewUrl: string;
+};
+
+const TAG_EMOJI: Record<ReviewTag | 'all', string> = {
+  all: '✨',
+  short: '⚡',
+  squad: '👾',
+  hype: '🔥',
+  chill: '😌',
+  duo: '💞',
+  first: '🆕',
+};
+
+const PICKS = 3;
+
+/** A fresh three, preferring lines this visitor has not been shown yet. */
+function drawFrom(pool: ReviewLine[], seen: Set<string>): ReviewLine[] {
+  let fresh = pool.filter((line) => !seen.has(line.text));
+  if (fresh.length < PICKS) {
+    // the whole pool has been seen: start over rather than run dry
+    pool.forEach((line) => seen.delete(line.text));
+    fresh = pool;
+  }
+  const out = [...fresh];
   for (let i = out.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
     [out[i], out[j]] = [out[j], out[i]];
   }
-  return out;
-};
-
-function draft(count: number) {
-  const [o, m, c] = [shuffle(OPENERS), shuffle(MIDDLES), shuffle(CLOSERS)];
-  return Array.from({ length: count }, (_, i) => `${o[i]} ${m[i]} ${c[i]}`);
+  const picked = out.slice(0, PICKS);
+  picked.forEach((line) => seen.add(line.text));
+  return picked;
 }
 
 async function copy(text: string) {
@@ -67,82 +59,197 @@ async function copy(text: string) {
   }
 }
 
-export function ReviewPicker({ reviewUrl }: { reviewUrl: string }) {
-  // drawn after mount: a server-rendered shuffle would differ from the client's and fail hydration
-  const [options, setOptions] = useState<string[]>([]);
+/**
+ * Pick a vibe, tweak it, post it.
+ *
+ * Three random starting lines from a library of 200+, filterable by mood and
+ * reshuffled without repeats. Whatever is chosen lands in an editable box: the
+ * review is the guest's, the line is only a start. Google's form cannot be
+ * prefilled, so the last step copies the text and opens Google's own review box
+ * for the guest to pick stars, paste and post.
+ */
+export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
+  const [tag, setTag] = useState<ReviewTag | 'all'>('all');
+  const [options, setOptions] = useState<ReviewLine[]>([]);
+  const [round, setRound] = useState(0);
   const [text, setText] = useState('');
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const seen = useRef(new Set<string>());
+  const box = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
-    const first = draft(3);
-    setOptions(first);
-    setText(first[0]);
-  }, []);
+  const pool = useMemo(() => (tag === 'all' ? lines : lines.filter((line) => line.tags.includes(tag))), [lines, tag]);
 
-  const go = async () => {
-    const ok = text.trim() === '' ? true : await copy(text.trim());
-    setStatus(ok ? 'copied' : 'failed');
-    // a beat to read "Copied", then Google; a failed copy stays so the text can be copied by hand
-    if (ok) window.setTimeout(() => window.location.assign(reviewUrl), 700);
+  const shuffle = (from = pool) => {
+    const next = drawFrom(from, seen.current);
+    setOptions(next);
+    setText(next[0]?.text ?? '');
+    setStatus('idle');
+    setRound((r) => r + 1);
   };
 
+  // drawn after mount: a server-rendered shuffle would differ from the client's and fail hydration
+  useEffect(() => {
+    shuffle();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pool]);
+
+  const go = async () => {
+    const value = text.trim();
+    const ok = value === '' ? true : await copy(value);
+    setStatus(ok ? 'copied' : 'failed');
+    // a beat to read "copied", then Google; a failed copy stays put so the text can be copied by hand
+    if (ok) window.setTimeout(() => window.location.assign(reviewUrl), 900);
+  };
+
+  const edited = text.trim() !== '' && !options.some((o) => o.text === text);
+
   return (
-    <div className="mt-6 grid gap-4">
-      <fieldset className="grid gap-2">
-        <legend className="mb-1 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-dimmer">
-          Start from
-        </legend>
-        {options.map((option) => (
-          <button
-            key={option}
-            type="button"
-            aria-pressed={text === option}
-            onClick={() => setText(option)}
-            className={`border px-3 py-3 text-left text-[0.92rem] leading-snug transition-colors ${
-              text === option ? 'border-accent bg-accent/10 text-paper' : 'border-edge bg-surface text-dim hover:border-edge-hi'
-            }`}
-          >
-            {option}
-          </button>
-        ))}
+    <div
+      className="relative mx-auto flex w-full max-w-[34rem] flex-col px-4"
+      style={{
+        paddingTop: 'calc(env(safe-area-inset-top, 0px) + 1.25rem)',
+        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 7.5rem)',
+      }}
+    >
+      <header className="rise">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1 font-mono text-[0.68rem] uppercase tracking-[0.18em] text-paper/80 backdrop-blur">
+          <span className="size-1.5 rounded-full bg-live shadow-[0_0_10px_2px_rgba(52,211,153,0.7)]" />
+          LVLUP · Nadiad
+        </span>
+        <h1 className="mt-4 font-display text-[2.6rem] font-semibold leading-[0.95] tracking-[-0.01em]">
+          rate the{' '}
+          <span className="bg-gradient-to-r from-accent via-[#7c8cff] to-[#c084fc] bg-clip-text text-transparent">
+            vibe
+          </span>{' '}
+          ✨
+        </h1>
+        <p className="mt-3 max-w-[28rem] text-[0.98rem] leading-relaxed text-dim">
+          your review helps the next squad find us. pick a line, make it yours, we copy it and open Google.
+          takes like 20 seconds 🫶
+        </p>
+        <ol className="mt-4 flex gap-2 font-mono text-[0.66rem] uppercase tracking-[0.14em] text-dimmer">
+          {['pick', 'tweak', 'post'].map((step, i) => (
+            <li key={step} className="flex items-center gap-1.5 rounded-full bg-white/5 px-2.5 py-1">
+              <span className="grid size-4 place-items-center rounded-full bg-white/10 text-[0.6rem] text-paper">
+                {i + 1}
+              </span>
+              {step}
+            </li>
+          ))}
+        </ol>
+      </header>
+
+      {/* mood filter */}
+      <div
+        role="radiogroup"
+        aria-label="Mood"
+        className="no-scrollbar -mx-4 mt-6 flex gap-2 overflow-x-auto px-4 pb-1"
+      >
+        {[{ id: 'all' as const, label: 'All' }, ...tags].map((t) => {
+          const on = tag === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setTag(t.id)}
+              className={`shrink-0 rounded-full border px-3.5 py-2 text-[0.85rem] font-medium transition-all active:scale-95 ${
+                on
+                  ? 'border-transparent bg-paper text-room shadow-[0_6px_24px_-8px_rgba(0,168,255,0.8)]'
+                  : 'border-white/10 bg-white/5 text-paper/80 hover:border-white/25'
+              }`}
+            >
+              <span aria-hidden className="mr-1">
+                {TAG_EMOJI[t.id]}
+              </span>
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* the three picks */}
+      <div role="radiogroup" aria-label="Pick a starting line" className="mt-4 grid gap-2.5">
+        {options.map((option, i) => {
+          const on = text === option.text;
+          return (
+            <button
+              key={`${round}-${option.text}`}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => {
+                setText(option.text);
+                setStatus('idle');
+              }}
+              style={{ '--rise-delay': `${i * 60}ms` } as React.CSSProperties}
+              className={`rise group relative rounded-2xl border p-4 pr-11 text-left text-[0.98rem] leading-snug transition-all active:scale-[0.99] ${
+                on
+                  ? 'border-accent/70 bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-paper shadow-[0_10px_40px_-18px_rgba(0,168,255,0.9)]'
+                  : 'border-white/8 bg-white/[0.04] text-paper/75 hover:border-white/20'
+              }`}
+            >
+              {option.text}
+              <span
+                aria-hidden
+                className={`absolute right-3.5 top-3.5 grid size-5 place-items-center rounded-full border text-[0.7rem] transition-colors ${
+                  on ? 'border-accent bg-accent text-room' : 'border-white/20 text-transparent'
+                }`}
+              >
+                ✓
+              </span>
+            </button>
+          );
+        })}
         <button
           type="button"
-          onClick={() => {
-            const next = draft(3);
-            setOptions(next);
-            setText(next[0]);
-          }}
-          className="min-h-11 justify-self-start font-mono text-[0.72rem] uppercase tracking-[0.14em] text-dim transition-colors hover:text-paper"
+          onClick={() => shuffle()}
+          className="mt-1 inline-flex min-h-11 items-center justify-center gap-2 self-center rounded-full border border-white/10 bg-white/5 px-5 text-[0.9rem] font-medium text-paper transition-all hover:border-white/25 active:scale-95"
         >
-          Show other lines
+          <span aria-hidden className="text-[1.05rem]">🎲</span> shuffle, show me 3 more
         </button>
-      </fieldset>
+      </div>
 
-      <label className="grid gap-1">
-        <span className="font-mono text-[0.68rem] uppercase tracking-[0.16em] text-dimmer">
-          Your review <span className="normal-case tracking-normal">(edit it, it&apos;s yours)</span>
+      {/* the guest's own words */}
+      <label className="mt-6 grid gap-2">
+        <span className="flex items-baseline justify-between">
+          <span className="text-[0.95rem] font-semibold">make it yours ✍️</span>
+          <span className="font-mono text-[0.66rem] uppercase tracking-[0.14em] text-dimmer">
+            {edited ? 'edited ✓' : 'tap to edit'}
+          </span>
         </span>
         <textarea
+          ref={box}
           value={text}
           onChange={(event) => {
             setText(event.target.value);
             setStatus('idle');
           }}
-          rows={5}
-          className="border border-edge-hi bg-surface px-3 py-2 text-[1rem] leading-relaxed text-paper"
+          rows={4}
+          placeholder="say what you actually thought…"
+          className="rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-[1rem] leading-relaxed text-paper placeholder:text-dimmer focus:border-accent/70 focus:outline-none"
         />
+        <span className="text-[0.82rem] text-dimmer">
+          add your fav moment, who you came with, who won 👀. real details hit different.
+        </span>
       </label>
 
-      <button
-        type="button"
-        onClick={go}
-        className="min-h-13 border border-accent bg-accent px-4 py-3 font-mono text-[0.85rem] font-semibold uppercase tracking-[0.14em] text-room transition-opacity hover:opacity-90"
+      <div className="mt-5 rounded-2xl border border-white/8 bg-white/[0.03] p-4 text-[0.88rem] text-dim">
+        <p className="font-semibold text-paper">on Google:</p>
+        <p className="mt-1">⭐ tap your stars → 📋 long-press the box, paste → 🚀 post</p>
+      </div>
+
+      <a
+        href={reviewUrl}
+        className="mt-4 self-center text-[0.85rem] text-dimmer underline decoration-white/20 underline-offset-4 hover:text-paper"
       >
-        {status === 'copied' ? 'Copied, opening Google…' : 'Copy & open Google'}
-      </button>
+        nah, I’ll write my own → straight to Google
+      </a>
+
       {status === 'failed' && (
-        <p role="alert" className="text-[0.85rem] text-alarm">
-          Couldn&apos;t copy automatically. Press and hold the text above to copy it, then{' '}
+        <p role="alert" className="mt-4 rounded-2xl border border-alarm/40 bg-alarm/10 p-3 text-[0.88rem] text-paper">
+          couldn’t copy automatically 😅 long-press the text above, copy it, then{' '}
           <a href={reviewUrl} className="underline">
             open Google
           </a>
@@ -150,14 +257,27 @@ export function ReviewPicker({ reviewUrl }: { reviewUrl: string }) {
         </p>
       )}
 
-      <ol className="grid gap-1 border-t border-edge pt-4 text-[0.85rem] text-dim">
-        <li>1. On Google, tap the stars you want to give.</li>
-        <li>2. Press and hold the text box, tap Paste.</li>
-        <li>3. Tap Post.</li>
-      </ol>
-      <a href={reviewUrl} className="text-[0.85rem] text-dim underline underline-offset-4 hover:text-paper">
-        Rather write your own? Go straight to Google
-      </a>
+      {/* thumb-reach CTA */}
+      <div
+        className="fixed inset-x-0 bottom-0 z-10 bg-gradient-to-t from-[#07080c] via-[#07080c]/95 to-transparent px-4 pt-6"
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1rem)' }}
+      >
+        <button
+          type="button"
+          onClick={go}
+          disabled={status === 'copied'}
+          className="mx-auto flex min-h-14 w-full max-w-[34rem] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-accent to-[#8b5cf6] px-5 text-[1.02rem] font-semibold text-white shadow-[0_14px_40px_-12px_rgba(0,168,255,0.85)] transition-all active:scale-[0.98] disabled:opacity-90"
+          aria-live="polite"
+        >
+          {status === 'copied' ? (
+            <>copied ✅ opening Google…</>
+          ) : (
+            <>
+              copy &amp; open Google <span aria-hidden>→</span>
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 }

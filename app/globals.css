@@ -272,3 +272,15 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* /review and the QR sheet: cards rise in a few px when they are drawn or reshuffled */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+.rise {
+  animation: rise 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: var(--rise-delay, 0ms);
+}

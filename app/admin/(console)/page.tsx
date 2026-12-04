@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 
 import { FloorLive } from '@/components/admin/floor-live';
 import { SummaryStrip } from '@/components/admin/summary-strip';
+import { QrLauncher } from '@/components/admin/upi-qr';
 import { clockTime } from '@/lib/admin/billing';
 import { getDaySessions, getFloor, pageStaffWith, totalsFor } from '@/lib/admin/queries';
 
@@ -33,6 +34,9 @@ export default async function FloorPage() {
           {staff.display_name} · {clockTime(renderedAt)}
         </p>
       </header>
+
+      {/* one tap to a full-screen code for the guest at the counter, from the screen staff live on */}
+      <QrLauncher />
 
       <SummaryStrip
         inPlay={inPlay}
