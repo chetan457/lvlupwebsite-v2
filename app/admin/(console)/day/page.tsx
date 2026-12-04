@@ -3,6 +3,7 @@ import Link from 'next/link';
 
 import { CloseDayForm } from '@/components/admin/close-day-form';
 import { DayTable } from '@/components/admin/day-table';
+import { HiddenTotalTile } from '@/components/admin/hidden-total';
 import { businessDay, clockTime, rupees } from '@/lib/admin/billing';
 import { ReopenDayForm } from '@/components/admin/reopen-day-form';
 import { getClosure, getDaySessions, pageStaffWith, totalsFor } from '@/lib/admin/queries';
@@ -132,7 +133,8 @@ export default async function DaySheetPage({
         </div>
       ) : null}
 
-      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <HiddenTotalTile label="Total" amount={totals.total} />
         <Tile label="Closed sessions" value={String(totals.sessions)} />
         <Tile label="Billed hours" value={(totals.minutes / 60).toFixed(1)} />
         <Tile label="Cash" value={rupees(totals.cash)} />

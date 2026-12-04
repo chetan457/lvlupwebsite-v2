@@ -284,3 +284,11 @@
   animation: rise 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both;
   animation-delay: var(--rise-delay, 0ms);
 }
+@keyframes hint-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

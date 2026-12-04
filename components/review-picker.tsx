@@ -22,6 +22,40 @@ const TAG_EMOJI: Record<ReviewTag | 'all', string> = {
 
 const PICKS = 3;
 
+/** How long the paste hint stays up before Google opens on its own. */
+const HINT_MS = 4500;
+
+type Platform = 'ios' | 'android' | 'other';
+function detectPlatform(): Platform {
+  const ua = navigator.userAgent;
+  // iPadOS reports itself as a Mac; a touch screen gives it away
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/.test(ua)) return 'android';
+  return 'other';
+}
+
+/** The paste step in the words the guest's own phone will show them. */
+const PASTE_STEP: Record<Platform, { icon: string; text: string }[]> = {
+  ios: [
+    { icon: '⭐', text: 'tap your stars' },
+    { icon: '👆', text: 'tap the review box' },
+    { icon: '📋', text: 'tap Paste on the bubble (tap Allow Paste if iPhone asks)' },
+    { icon: '🚀', text: 'tap Post' },
+  ],
+  android: [
+    { icon: '⭐', text: 'tap your stars' },
+    { icon: '👆', text: 'tap the review box' },
+    { icon: '📋', text: 'tap your review in the strip above the keyboard (or hold the box → Paste)' },
+    { icon: '🚀', text: 'tap Post' },
+  ],
+  other: [
+    { icon: '⭐', text: 'click your stars' },
+    { icon: '👆', text: 'click the review box' },
+    { icon: '📋', text: 'paste (Ctrl/⌘ + V)' },
+    { icon: '🚀', text: 'click Post' },
+  ],
+};
+
 /** A fresh three, preferring lines this visitor has not been shown yet. */
 function drawFrom(pool: ReviewLine[], seen: Set<string>): ReviewLine[] {
   let fresh = pool.filter((line) => !seen.has(line.text));
@@ -74,6 +108,7 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
   const [round, setRound] = useState(0);
   const [text, setText] = useState('');
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [platform, setPlatform] = useState<Platform>('other');
   const seen = useRef(new Set<string>());
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -88,6 +123,15 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
   };
 
   // drawn after mount: a server-rendered shuffle would differ from the client's and fail hydration
+  useEffect(() => setPlatform(detectPlatform()), []);
+
+  // the hint counts down, then hands over to Google; "open now" skips the wait
+  useEffect(() => {
+    if (status !== 'copied') return;
+    const timer = window.setTimeout(() => window.location.assign(reviewUrl), HINT_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, reviewUrl]);
+
   useEffect(() => {
     shuffle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -96,9 +140,8 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
   const go = async () => {
     const value = text.trim();
     const ok = value === '' ? true : await copy(value);
+    // copied: the paste hint takes over and opens Google; a failed copy stays put to copy by hand
     setStatus(ok ? 'copied' : 'failed');
-    // a beat to read "copied", then Google; a failed copy stays put so the text can be copied by hand
-    if (ok) window.setTimeout(() => window.location.assign(reviewUrl), 900);
   };
 
   const edited = text.trim() !== '' && !options.some((o) => o.text === text);
@@ -237,7 +280,9 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
 
       <div className="mt-5 rounded-2xl border border-white/8 bg-white/[0.03] p-4 text-[0.88rem] text-dim">
         <p className="font-semibold text-paper">on Google:</p>
-        <p className="mt-1">⭐ tap your stars → 📋 long-press the box, paste → 🚀 post</p>
+        <p className="mt-1">
+          {PASTE_STEP[platform].map((step) => `${step.icon} ${step.text.split(' (')[0]}`).join(' → ')}
+        </p>
       </div>
 
       <a
@@ -255,6 +300,60 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
           </a>
           .
         </p>
+      )}
+
+      {status === 'copied' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="paste-hint-title"
+          className="fixed inset-0 z-20 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center"
+        >
+          <div
+            className="rise w-full max-w-[34rem] rounded-t-3xl border border-white/10 bg-[#0d0f15] px-5 pt-5 sm:rounded-3xl"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.25rem)' }}
+          >
+            <p id="paste-hint-title" className="font-display text-[1.6rem] font-semibold leading-tight">
+              copied ✅ now on Google:
+            </p>
+            <ol className="mt-4 grid gap-2.5">
+              {PASTE_STEP[platform].map((step, i) => (
+                <li
+                  key={step.text}
+                  style={{ '--rise-delay': `${80 + i * 90}ms` } as React.CSSProperties}
+                  className="rise flex items-start gap-3 rounded-2xl bg-white/[0.05] px-3.5 py-3 text-[0.98rem] leading-snug"
+                >
+                  <span aria-hidden className="text-[1.3rem] leading-none">
+                    {step.icon}
+                  </span>
+                  <span>{step.text}</span>
+                </li>
+              ))}
+            </ol>
+            {/* drains over HINT_MS so the guest can see when Google will open */}
+            <div className="mt-4 h-1 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full origin-left rounded-full bg-gradient-to-r from-accent to-[#8b5cf6]"
+                style={{ animation: `hint-drain ${HINT_MS}ms linear forwards` }}
+              />
+            </div>
+            <div className="mt-4 grid grid-cols-[auto_1fr] gap-2">
+              <button
+                type="button"
+                onClick={() => setStatus('idle')}
+                className="min-h-13 rounded-2xl border border-white/10 px-4 text-[0.92rem] text-dim transition-colors hover:text-paper"
+              >
+                back
+              </button>
+              <a
+                href={reviewUrl}
+                className="flex min-h-13 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-accent to-[#8b5cf6] px-4 text-[1rem] font-semibold text-white"
+              >
+                open Google now <span aria-hidden>→</span>
+              </a>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* thumb-reach CTA */}
