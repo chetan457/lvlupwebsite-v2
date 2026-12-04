@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 
 const links = [
   { href: '/admin', label: 'Floor' },
+  { href: '/admin/pay', label: 'Pay' },
   { href: '/admin/day', label: 'Day sheet' },
   { href: '/admin/stations', label: 'Stations' },
   { href: '/admin/access', label: 'Access' },
@@ -13,7 +14,7 @@ const links = [
 /**
  * The only navigation the console has.
  *
- * Four screens, always visible, never behind a menu: staff use this one-handed
+ * Five screens, always visible, never behind a menu: staff use this one-handed
  * with a guest waiting, so a tap should never cost two. It scrolls sideways
  * rather than wrapping, so the bar is one row tall at every width.
  */

@@ -22,6 +22,8 @@ import {
 } from '@/lib/admin/billing';
 import type { FloorStation, PaymentMethod, SessionSegment } from '@/lib/admin/types';
 
+import { UpiQrOverlay } from './upi-qr';
+
 type Props = {
   station: FloorStation;
   /** The shared clock from FloorLive. One timer for the whole floor, not one per card. */
@@ -62,6 +64,8 @@ export function StationCard({ station, now }: Props) {
   /** A head count being dialled in on a running session, before it is applied. */
   const [draft, setDraft] = useState<{ sessionId: string; players: number } | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  /** The UPI code turned towards the guest, mid-bill. Showing it stops nothing. */
+  const [showQr, setShowQr] = useState(false);
   const [reason, setReason] = useState('');
 
   // the draft belongs to one session: a card that has been stopped and restarted
@@ -294,6 +298,26 @@ export function StationCard({ station, now }: Props) {
                     </p>
                   );
                 })()}
+                {/* before "Paid by", not after: the guest scans while the bill is still open,
+                    and UPI is tapped once the money has landed */}
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => setShowQr(true)}
+                  className="min-h-11 border border-edge-hi bg-surface-hi px-3 font-mono text-[0.8rem] uppercase tracking-[0.12em] text-paper transition-colors hover:border-accent disabled:opacity-50"
+                >
+                  Show UPI QR
+                </button>
+                {showQr && (
+                  <UpiQrOverlay
+                    amount={(() => {
+                      const typed = settled.trim();
+                      return typed === '' || Number.isNaN(Number(typed)) ? quoted : Number(typed);
+                    })()}
+                    label={station.name}
+                    onClose={() => setShowQr(false)}
+                  />
+                )}
                 <p className="font-mono text-[0.62rem] uppercase tracking-[0.16em] text-dimmer">Paid by</p>
                 <div className="grid grid-cols-2 gap-2">
                   <button

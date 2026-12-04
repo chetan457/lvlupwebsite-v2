@@ -4,7 +4,7 @@
  *
  * Confirmed: the address, the phone number, the domain and the Instagram handle.
  * Still to confirm before the site is indexed, each marked TO CONFIRM below: the
- * email and the Maps pin — and the opening hours in content/hours.ts,
+ * email — and the opening hours in content/hours.ts,
  * which are still guesses. A placeholder is left as an obvious placeholder
  * rather than dressed up as real.
  */
@@ -39,7 +39,7 @@ export const site = {
    * From the lease dated 17/09/2026: offices 332-333, third floor, Nadiad Nexus-I,
    * 640 sq ft, taken for 11 months from 15/10/2026. TO CONFIRM before launch:
    * the road Nexus-I stands on, the building's own PIN (387001 is the one on the
-   * lease's Nadiad address), and the Google Maps pin for `geo`.
+   * lease's Nadiad address).
    */
   address: {
     line1: 'Office 332–333, Third floor',
@@ -53,9 +53,15 @@ export const site = {
 
   landmark: 'Third floor of Nadiad Nexus-I',
   transit: 'Lift to the third floor, offices 332–333',
-  /** Null until the real pin is known: wrong coordinates send people to the wrong street. */
-  geo: null as { lat: number; lng: number } | null,
-  mapsUrl: 'https://maps.google.com/?q=Nadiad+Nexus-I%2C+Nadiad%2C+Gujarat',
+  /**
+   * The pin on the lounge's own Google Business listing ("LVLUP | Gaming
+   * lounge", place id below), read 2026-12-04. Moving the pin on Google means
+   * changing it here too.
+   */
+  geo: { lat: 22.6727746, lng: 72.8844947 } as { lat: number; lng: number } | null,
+  /** Opens the listing itself (reviews, photos, directions), not a text search. */
+  mapsUrl:
+    'https://www.google.com/maps/search/?api=1&query=LVLUP%20%7C%20Gaming%20lounge&query_place_id=ChIJ9fi-wYlbXjkRNAenvIfl2JQ',
 
   /** Confirmed by the owner, 2026-11-18. */
   instagram: 'https://www.instagram.com/lvluplounge41/',
@@ -67,6 +73,15 @@ export const site = {
    * from the real Google figure at the same time as filling content/reviews.ts.
    */
   rating: null as { value: number; count: number } | null,
+
+  /**
+   * The Google Business listing "LVLUP | Gaming lounge", read from the owner's
+   * share link on 2026-12-04 (kgmid /g/11p2dm_zwx, feature id
+   * 0x395e5b89c1bef8f5:0x94d8e587bca70734). `googleReviewUrl` opens Google's own
+   * "write a review" box; Google offers no way to fill in its text or stars.
+   */
+  googlePlaceId: 'ChIJ9fi-wYlbXjkRNAenvIfl2JQ',
+  googleReviewUrl: 'https://search.google.com/local/writereview?placeid=ChIJ9fi-wYlbXjkRNAenvIfl2JQ',
   priceRange: '₹₹',
   currency: 'INR',
 
