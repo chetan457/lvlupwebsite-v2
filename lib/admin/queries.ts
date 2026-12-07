@@ -5,7 +5,7 @@ import { cache } from 'react';
 import { supabaseConfigured, supabaseServer } from '@/lib/supabase/server';
 
 import { businessDay } from './billing';
-import type { StatsSession, StatsStation } from './stats';
+import type { StatsCancel, StatsSession, StatsStation } from './stats';
 import { devTiming, logTiming, since } from './timing';
 import type {
   DayClosure,
@@ -340,7 +340,7 @@ export async function getStatsSessions(from: string, to: string): Promise<StatsS
     const result = await supabase
       .from('play_sessions')
       .select(
-        'id, station_id, players, day, started_at, billed_minutes, quoted_amount, amount, payment_method, guest_phone, stations(name, kind_id)',
+        'id, station_id, players, day, started_at, ended_at, billed_minutes, quoted_amount, amount, payment_method, guest_phone, guest_name, opened_by, closed_by, stations(name, kind_id)',
       )
       .gte('day', from)
       .lte('day', to)
@@ -361,4 +361,24 @@ export async function getStatsSessions(from: string, to: string): Promise<StatsS
     }
     if (rows.length < STATS_PAGE) return out;
   }
+}
+
+/**
+ * Sessions cancelled in [from, to] (shop days), from the audit log: a cancel
+ * deletes the session row, so the log is the only place it is still counted.
+ * Owner and manager only, by RLS.
+ */
+export async function getStatsCancels(from: string, to: string): Promise<StatsCancel[]> {
+  const supabase = await supabaseServer();
+  const end = new Date(`${to}T00:00:00+05:30`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  const result = await supabase
+    .from('audit_log')
+    .select('actor, actor_name, at')
+    .eq('action', 'session.cancel')
+    .gte('at', new Date(`${from}T00:00:00+05:30`).toISOString())
+    .lt('at', end.toISOString())
+    .order('at', { ascending: true })
+    .limit(1000);
+  return (unwrap(result, 'the cancellations') ?? []) as StatsCancel[];
 }

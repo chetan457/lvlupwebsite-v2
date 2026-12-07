@@ -63,12 +63,19 @@ export type StatsSession = {
   players: number;
   day: string;
   started_at: string;
+  ended_at: string | null;
   billed_minutes: number | null;
   quoted_amount: number | null;
   amount: number | null;
   payment_method: PaymentMethod | null;
   guest_phone: string | null;
+  guest_name: string;
+  opened_by: string | null;
+  closed_by: string | null;
 };
+
+/** One `session.cancel` entry from the audit log. */
+export type StatsCancel = { actor: string | null; actor_name: string | null; at: string };
 
 export type StatsStation = { id: string; name: string; kind_id: string; kind_label: string; active: boolean };
 
@@ -379,4 +386,190 @@ export function byBay(rows: StatsSession[], stations: StatsStation[], openHoursP
 export function delta(now: number, before: number | null | undefined): number | null {
   if (before === null || before === undefined || before === 0) return null;
   return (now - before) / before;
+}
+
+/* ---------- phase 2: when, who, how long ---------- */
+
+const IST_MS = 5.5 * 3_600_000;
+const HOUR_MS = 3_600_000;
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+/** Monday = 0 … Sunday = 6, and the hour, both in the shop's clock. */
+function shopSlot(ms: number): { weekday: number; hour: number } {
+  const local = new Date(ms + IST_MS);
+  return { weekday: (local.getUTCDay() + 6) % 7, hour: local.getUTCHours() };
+}
+
+export type Heatmap = {
+  /** Column hours, in the order the day runs (opening first, after-midnight last). */
+  hours: number[];
+  /** [weekday][column]: average bays busy in that hour. */
+  cells: number[][];
+  max: number;
+  bays: number;
+};
+
+/**
+ * How many bays were busy, on average, in each weekday-hour.
+ *
+ * Every session is spread over the hours it covered (start to stop in the
+ * shop's clock), and each cell is divided by how many of that weekday the
+ * range holds, so a 30-day range and a 7-day one read on the same scale.
+ * A paused stretch still counts as busy: the bay was held.
+ */
+export function heatmap(rows: StatsSession[], from: string, to: string, bays: number): Heatmap {
+  const minutes = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  for (const row of rows) {
+    const start = Date.parse(row.started_at);
+    const end = row.ended_at ? Date.parse(row.ended_at) : start + (row.billed_minutes ?? 0) * 60_000;
+    if (!(end > start)) continue;
+    // never smear a forgotten timer across a whole week
+    const stop = Math.min(end, start + 16 * HOUR_MS);
+    for (let t = start; t < stop; ) {
+      const next = Math.min(stop, Math.floor((t + IST_MS) / HOUR_MS) * HOUR_MS - IST_MS + HOUR_MS);
+      const { weekday, hour } = shopSlot(t);
+      minutes[weekday][hour] += (next - t) / 60_000;
+      t = next;
+    }
+  }
+
+  const weekdayCount = new Array<number>(7).fill(0);
+  for (let d = from; d <= to; d = addDays(d, 1)) weekdayCount[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] += 1;
+
+  const used = new Set<number>();
+  for (let h = OPEN_HOUR; h < CLOSE_HOUR; h += 1) used.add(h);
+  minutes.forEach((day) => day.forEach((m, h) => m > 0.5 && used.add(h)));
+  // the shop's day starts at 6 in the morning: 0–5 belong to the night before
+  const hours = [...used].sort((a, b) => ((a + 18) % 24) - ((b + 18) % 24));
+
+  let max = 0;
+  const cells = minutes.map((day, w) =>
+    hours.map((h) => {
+      const v = weekdayCount[w] ? day[h] / 60 / weekdayCount[w] : 0;
+      if (v > max) max = v;
+      return v;
+    }),
+  );
+  return { hours, cells, max, bays };
+}
+
+export type GroupLine = { label: string; sessions: number; revenue: number; avgBill: number };
+
+export function byGroup(rows: StatsSession[]): GroupLine[] {
+  const groups = [
+    { label: 'Solo', test: (n: number) => n === 1 },
+    { label: 'Duo', test: (n: number) => n === 2 },
+    { label: '3 players', test: (n: number) => n === 3 },
+    { label: '4+ squad', test: (n: number) => n >= 4 },
+  ];
+  return groups.map((g) => {
+    const these = rows.filter((r) => g.test(r.players));
+    const revenue = these.reduce((sum, r) => sum + (r.payment_method === 'cash' || r.payment_method === 'upi' ? r.amount ?? 0 : 0), 0);
+    const billed = these.reduce((sum, r) => sum + (r.amount ?? 0), 0);
+    return { label: g.label, sessions: these.length, revenue, avgBill: these.length ? billed / these.length : 0 };
+  });
+}
+
+export type LengthLine = { label: string; sessions: number; minutes: number };
+
+export function byLength(rows: StatsSession[]): LengthLine[] {
+  const buckets = [
+    { label: 'Under 30 min', lo: 0, hi: 30 },
+    { label: '30–59 min', lo: 30, hi: 60 },
+    { label: '1–2 h', lo: 60, hi: 120 },
+    { label: '2–3 h', lo: 120, hi: 180 },
+    { label: '3 h +', lo: 180, hi: Infinity },
+  ];
+  return buckets.map((b) => {
+    const these = rows.filter((r) => (r.billed_minutes ?? 0) >= b.lo && (r.billed_minutes ?? 0) < b.hi);
+    return { label: b.label, sessions: these.length, minutes: these.reduce((sum, r) => sum + (r.billed_minutes ?? 0), 0) };
+  });
+}
+
+export type GuestLine = {
+  /** Last four digits only: enough to tell regulars apart, not enough to leak a number. */
+  phoneTail: string;
+  name: string;
+  visits: number;
+  minutes: number;
+  spent: number;
+  owed: number;
+  lastDay: string;
+};
+
+export function topGuests(rows: StatsSession[], limit = 10): GuestLine[] {
+  const guests = new Map<string, GuestLine>();
+  for (const row of rows) {
+    const phone = row.guest_phone?.replace(/\D/g, '').slice(-10);
+    if (!phone || phone.length < 6) continue;
+    let g = guests.get(phone);
+    if (!g) {
+      g = { phoneTail: phone.slice(-4), name: '', visits: 0, minutes: 0, spent: 0, owed: 0, lastDay: row.day };
+      guests.set(phone, g);
+    }
+    g.visits += 1;
+    g.minutes += row.billed_minutes ?? 0;
+    if (row.payment_method === 'pending') g.owed += row.amount ?? 0;
+    else g.spent += row.amount ?? 0;
+    // rows are oldest first, so the latest real name wins
+    if (row.guest_name && row.guest_name !== 'Walk-in') g.name = row.guest_name;
+    if (row.day > g.lastDay) g.lastDay = row.day;
+  }
+  return [...guests.values()].sort((a, b) => b.spent - a.spent || b.visits - a.visits).slice(0, limit);
+}
+
+export type StaffLine = {
+  id: string;
+  name: string;
+  started: number;
+  closed: number;
+  revenue: number;
+  /** Bills settled below the quote, and by how much in all. */
+  discounts: number;
+  discountTotal: number;
+  /** Bills left pending. */
+  pending: number;
+  cancels: number;
+};
+
+export function byStaff(
+  rows: StatsSession[],
+  cancels: StatsCancel[],
+  roster: { id: string; display_name: string }[],
+): StaffLine[] {
+  const names = new Map(roster.map((s) => [s.id, s.display_name]));
+  const lines = new Map<string, StaffLine>();
+  const line = (id: string | null, fallback?: string | null) => {
+    const key = id ?? `name:${fallback ?? '?'}`;
+    let l = lines.get(key);
+    if (!l) {
+      l = {
+        id: key,
+        name: (id && names.get(id)) || fallback || 'Former staff',
+        started: 0,
+        closed: 0,
+        revenue: 0,
+        discounts: 0,
+        discountTotal: 0,
+        pending: 0,
+        cancels: 0,
+      };
+      lines.set(key, l);
+    }
+    return l;
+  };
+  for (const row of rows) {
+    if (row.opened_by) line(row.opened_by).started += 1;
+    if (!row.closed_by) continue;
+    const l = line(row.closed_by);
+    l.closed += 1;
+    if (row.payment_method === 'cash' || row.payment_method === 'upi') l.revenue += row.amount ?? 0;
+    if (row.payment_method === 'pending') l.pending += 1;
+    if (row.quoted_amount !== null && row.amount !== null && row.quoted_amount > row.amount) {
+      l.discounts += 1;
+      l.discountTotal += row.quoted_amount - row.amount;
+    }
+  }
+  for (const c of cancels) line(c.actor, c.actor_name).cancels += 1;
+  return [...lines.values()].sort((a, b) => b.closed - a.closed || b.started - a.started);
 }

@@ -2,15 +2,21 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 
 import { StatsFiltersBar } from '@/components/admin/stats-filters';
+import { StatsHeatmap } from '@/components/admin/stats-heatmap';
 import { StatsTrend } from '@/components/admin/stats-trend';
 import { businessDay, rupees } from '@/lib/admin/billing';
-import { getStatsSessions, getStatsStations, pageStaffWith } from '@/lib/admin/queries';
+import { getStaffRoster, getStatsCancels, getStatsSessions, getStatsStations, pageStaffWith } from '@/lib/admin/queries';
 import {
   OPEN_HOUR,
   CLOSE_HOUR,
   PAY_SERIES,
   autoBucket,
   byBay,
+  byGroup,
+  byLength,
+  byStaff,
+  heatmap,
+  topGuests,
   dayCount,
   delta,
   matches,
@@ -63,8 +69,12 @@ export default async function StatsPage({
     const stations = await getStatsStations();
     const filters = parseFilters(params, today, stations);
     const prev = previousRange(filters);
-    const rows = await getStatsSessions(filters.compare ? prev.from : filters.from, filters.to);
-    return { stations, filters, prev, rows };
+    const [rows, cancels, roster] = await Promise.all([
+      getStatsSessions(filters.compare ? prev.from : filters.from, filters.to),
+      getStatsCancels(filters.from, filters.to),
+      getStaffRoster(),
+    ]);
+    return { stations, filters, prev, rows, cancels, roster };
   });
   if (!page) redirect('/admin/login');
 
@@ -77,7 +87,7 @@ export default async function StatsPage({
     );
   }
 
-  const { stations, filters, prev, rows } = page.data;
+  const { stations, filters, prev, rows, cancels, roster } = page.data;
   const inRange = (from: string, to: string) => rows.filter((r) => r.day >= from && r.day <= to && matches(r, filters));
   const current = inRange(filters.from, filters.to);
   const before = filters.compare ? inRange(prev.from, prev.to) : null;
@@ -96,6 +106,11 @@ export default async function StatsPage({
   const points = trend(current, filters, bucket, before ? { rows: before, ...prev } : null);
   const bays = byBay(current, forSale, perBayNow);
   const days = dayCount(filters.from, filters.to);
+  const heat = heatmap(current, filters.from, filters.to, forSale.length);
+  const groups = byGroup(current);
+  const lengths = byLength(current);
+  const guests = topGuests(current);
+  const team = byStaff(current, cancels, roster);
 
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-5">
@@ -134,6 +149,86 @@ export default async function StatsPage({
           <PaySplit summary={now} />
         </Card>
       </div>
+
+      <Card
+        title="Busy hours"
+        note="Average bays in use for each weekday and hour, start to stop. Plan offers for the dark cells, staff for the bright ones."
+      >
+        {now.sessions === 0 ? <Empty /> : <StatsHeatmap data={heat} />}
+      </Card>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
+        <Card title="Group size" note="Who comes in: money in and the average bill per group size.">
+          {now.sessions === 0 ? (
+            <Empty />
+          ) : (
+            <Bars
+              lines={groups.map((g) => ({
+                label: g.label,
+                value: g.revenue,
+                shown: rupees(g.revenue),
+                sub: `${g.sessions} sessions · avg bill ${rupees(Math.round(g.avgBill))}`,
+              }))}
+            />
+          )}
+        </Card>
+        <Card title="Session length" note="How long a group stays, by billed time.">
+          {now.sessions === 0 ? (
+            <Empty />
+          ) : (
+            <Bars
+              lines={lengths.map((l) => ({
+                label: l.label,
+                value: l.sessions,
+                shown: `${l.sessions}`,
+                sub: `${percent(now.sessions ? l.sessions / now.sessions : 0)} of sessions · ${hours(l.minutes)}`,
+              }))}
+            />
+          )}
+        </Card>
+      </div>
+
+      <Card title="Top guests" note="By money paid, grouped by phone number. Only the last four digits are shown.">
+        {guests.length === 0 ? (
+          <p className="py-6 text-center text-[0.9rem] text-dim">No guest phone numbers in this range.</p>
+        ) : (
+          <Table
+            head={['Guest', 'Visits', 'Played', 'Paid', 'Owes', 'Last visit']}
+            rows={guests.map((g) => [
+              <span key="n">
+                {g.name || 'Guest'} <span className="font-mono text-dimmer">··{g.phoneTail}</span>
+              </span>,
+              g.visits,
+              hours(g.minutes),
+              rupees(g.spent),
+              g.owed ? <span className="text-alarm">{rupees(g.owed)}</span> : '—',
+              label(g.lastDay),
+            ])}
+          />
+        )}
+      </Card>
+
+      <Card
+        title="Staff"
+        note="Sessions each person started and billed, discounts they gave, bills left pending and sessions cancelled (cancels count every bay)."
+      >
+        {team.length === 0 ? (
+          <Empty />
+        ) : (
+          <Table
+            head={['Staff', 'Started', 'Billed', 'Money in', 'Discounts', 'Pending', 'Cancelled']}
+            rows={team.map((t) => [
+              t.name,
+              t.started,
+              t.closed,
+              rupees(t.revenue),
+              t.discounts ? `${t.discounts} · ${rupees(t.discountTotal)}` : '—',
+              t.pending || '—',
+              t.cancels ? <span className="text-alarm">{t.cancels}</span> : '—',
+            ])}
+          />
+        )}
+      </Card>
     </div>
   );
 }
@@ -303,6 +398,66 @@ function PaySplit({ summary }: { summary: Summary }) {
           </div>
         ))}
       </dl>
+    </div>
+  );
+}
+
+/** Single-series horizontal bars: one hue, value text in ink, never in the bar colour. */
+function Bars({ lines }: { lines: { label: string; value: number; shown: string; sub: string }[] }) {
+  const top = Math.max(...lines.map((l) => l.value), 0);
+  return (
+    <ul className="grid gap-3.5">
+      {lines.map((l) => (
+        <li key={l.label} className="grid gap-1.5">
+          <div className="flex items-baseline justify-between gap-3 text-[0.88rem]">
+            <span className="text-paper">{l.label}</span>
+            <span className="font-mono tabular-nums text-paper">{l.shown}</span>
+          </div>
+          <div className="h-2.5 overflow-hidden rounded-full bg-white/[0.04]">
+            <div
+              className="h-full rounded-full bg-accent"
+              style={{ width: top ? `${Math.max((l.value / top) * 100, l.value ? 1.5 : 0)}%` : 0 }}
+            />
+          </div>
+          <p className="font-mono text-[0.75rem] tabular-nums text-dimmer">{l.sub}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 sm:-mx-5 sm:px-5">
+      <table className="w-full min-w-[34rem] text-[0.88rem]">
+        <thead>
+          <tr>
+            {head.map((h, i) => (
+              <th
+                key={h}
+                scope="col"
+                className={`border-b border-edge-hi pb-2 font-mono text-[0.66rem] font-normal uppercase tracking-[0.16em] text-dimmer ${i ? 'text-right' : 'text-left'}`}
+              >
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, r) => (
+            <tr key={r}>
+              {row.map((cell, i) => (
+                <td
+                  key={i}
+                  className={`border-b border-edge py-2.5 ${i ? 'text-right font-mono tabular-nums' : 'text-left'} text-paper`}
+                >
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
