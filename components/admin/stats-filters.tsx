@@ -61,7 +61,7 @@ export function StatsFiltersBar({
 
   return (
     <section aria-label="Filters" className={`grid gap-3 transition-opacity ${pending ? 'opacity-60' : ''}`} aria-busy={pending}>
-      <div className="no-scrollbar -mx-2 flex gap-2 overflow-x-auto px-2" role="group" aria-label="Date range">
+      <div className="no-scrollbar flex gap-2 overflow-x-auto" role="group" aria-label="Date range">
         {PRESETS.map((p) => (
           <button
             key={p.id}

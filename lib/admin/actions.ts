@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { supabaseServer } from '@/lib/supabase/server';
 
 import { currentStaff } from './queries';
+import { isExpenseCategory } from './stats';
 import type { PaymentMethod } from './types';
 
 /**
@@ -340,4 +341,70 @@ export async function closeDay(day: string): Promise<Result> {
 
   revalidatePath('/admin/day');
   return { error: error ? explain(error.message) : null };
+}
+
+/* ---------- owner-only: expenses and the monthly target ---------- */
+
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+async function ownerOnly() {
+  const { staff, error } = await guard();
+  if (error || !staff) return error ?? GENERIC;
+  if (staff.role !== 'owner') return 'Only the owner can do that.';
+  return null;
+}
+
+function explainMoney(message: string): string {
+  if (/does not exist|schema cache/i.test(message)) return 'Run supabase/migrations/0008_expenses_and_targets.sql in Supabase first.';
+  return GENERIC;
+}
+
+export async function addExpense(input: { day: string; category: string; amount: number; note: string }): Promise<Result> {
+  const denied = await ownerOnly();
+  if (denied) return { error: denied };
+  if (!DAY_ONLY.test(input.day)) return { error: 'Pick the day it was paid.' };
+  if (!isExpenseCategory(input.category)) return { error: 'Pick a category.' };
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount < 1) return { error: 'Enter an amount above zero.' };
+  if (amount > 10_000_000) return { error: 'That amount looks wrong. Check it and try again.' };
+
+  const staff = await currentStaff();
+  const supabase = await supabaseServer();
+  const { error } = await supabase.from('expenses').insert({
+    day: input.day,
+    category: input.category,
+    amount,
+    note: input.note.trim().slice(0, 200) || null,
+    created_by: staff?.id ?? null,
+  });
+  revalidatePath('/admin/stats');
+  return { error: error ? explainMoney(error.message) : null };
+}
+
+export async function deleteExpense(id: string): Promise<Result> {
+  const denied = await ownerOnly();
+  if (denied) return { error: denied };
+  const supabase = await supabaseServer();
+  const { error } = await supabase.from('expenses').delete().eq('id', id);
+  revalidatePath('/admin/stats');
+  return { error: error ? explainMoney(error.message) : null };
+}
+
+/** Zero or blank clears the month's target. */
+export async function setMonthlyTarget(month: string, revenue: number): Promise<Result> {
+  const denied = await ownerOnly();
+  if (denied) return { error: denied };
+  if (!DAY_ONLY.test(month) || !month.endsWith('-01')) return { error: GENERIC };
+  const amount = Math.round(Number(revenue) || 0);
+  if (amount < 0 || amount > 100_000_000) return { error: 'That target looks wrong.' };
+
+  const staff = await currentStaff();
+  const supabase = await supabaseServer();
+  const { error } = amount
+    ? await supabase
+        .from('monthly_targets')
+        .upsert({ month, revenue: amount, set_by: staff?.id ?? null, updated_at: new Date().toISOString() })
+    : await supabase.from('monthly_targets').delete().eq('month', month);
+  revalidatePath('/admin/stats');
+  return { error: error ? explainMoney(error.message) : null };
 }

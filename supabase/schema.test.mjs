@@ -73,6 +73,7 @@ const laterMigrations = [
   '0003_per_minute_billing.sql',
   '0004_settled_amount.sql',
   '0005_player_rates.sql',
+  '0008_expenses_and_targets.sql',
 ]
   .map((name) => readFileSync(join(ROOT, 'supabase/migrations', name), 'utf8'))
   .join('\n');
@@ -295,6 +296,27 @@ const grants = await one(`select count(*)::int as c from information_schema.role
                           and privilege_type in ('INSERT','UPDATE','DELETE')
                           and table_name in ('play_sessions','day_closures','audit_log')`);
 ok('clients hold no write grant on sessions, closures or the log', grants.c === 0, `got ${grants.c}`);
+
+// ---- expenses and targets (0008) -----------------------------------------
+console.log('\n— expenses —');
+await act(OWNER);
+const expense = await one(`insert into public.expenses (day, category, amount, note, created_by)
+  values ('2026-12-01', 'rent', 25000, 'December', '${OWNER}') returning id`);
+const expenseAudit = await one(`select action, (detail->>'amount')::int as amount from public.audit_log order by id desc limit 1`);
+ok('adding an expense is written to the audit log', expenseAudit.action === 'expense.add' && expenseAudit.amount === 25000,
+  JSON.stringify(expenseAudit));
+await db.query(`delete from public.expenses where id = '${expense.id}'`);
+ok('deleting an expense is written to the audit log',
+  (await one(`select action from public.audit_log order by id desc limit 1`)).action === 'expense.delete');
+await raises('an expense cannot be zero',
+  () => db.query(`insert into public.expenses (day, category, amount) values ('2026-12-01', 'rent', 0)`), /check/i);
+await raises('an expense needs a known category',
+  () => db.query(`insert into public.expenses (day, category, amount) values ('2026-12-01', 'party', 10)`), /check/i);
+await raises('a target is keyed by the first of the month',
+  () => db.query(`insert into public.monthly_targets (month, revenue) values ('2026-12-05', 100000)`), /check/i);
+const expensePolicies = (await db.query(`select tablename, qual from pg_policies where tablename in ('expenses','monthly_targets')`)).rows;
+ok('expenses and targets are owner-only',
+  expensePolicies.length === 2 && expensePolicies.every((r) => /owner/.test(r.qual)), JSON.stringify(expensePolicies));
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

@@ -3,15 +3,27 @@ import { redirect } from 'next/navigation';
 
 import { StatsFiltersBar } from '@/components/admin/stats-filters';
 import { StatsHeatmap } from '@/components/admin/stats-heatmap';
+import { ExpensesPanel, TargetCard } from '@/components/admin/stats-money';
 import { StatsTrend } from '@/components/admin/stats-trend';
 import { businessDay, rupees } from '@/lib/admin/billing';
-import { getStaffRoster, getStatsCancels, getStatsSessions, getStatsStations, pageStaffWith } from '@/lib/admin/queries';
+import {
+  getExpenses,
+  getMonthlyTarget,
+  getStaffRoster,
+  getStatsCancels,
+  getStatsSessions,
+  getStatsStations,
+  pageStaffWith,
+} from '@/lib/admin/queries';
 import {
   OPEN_HOUR,
   CLOSE_HOUR,
   PAY_SERIES,
   autoBucket,
   byBay,
+  expensesByCategory,
+  monthStart,
+  targetProgress,
   byGroup,
   byLength,
   byStaff,
@@ -69,12 +81,19 @@ export default async function StatsPage({
     const stations = await getStatsStations();
     const filters = parseFilters(params, today, stations);
     const prev = previousRange(filters);
-    const [rows, cancels, roster] = await Promise.all([
-      getStatsSessions(filters.compare ? prev.from : filters.from, filters.to),
+    const readFrom = filters.compare ? prev.from : filters.from;
+    const month = monthStart(today);
+    // the target card is always this month, whatever range is on screen
+    const coversMonth = readFrom <= month && filters.to === today;
+    const [rows, cancels, roster, expenses, target, monthRows] = await Promise.all([
+      getStatsSessions(readFrom, filters.to),
       getStatsCancels(filters.from, filters.to),
       getStaffRoster(),
+      getExpenses(readFrom, filters.to),
+      getMonthlyTarget(month),
+      coversMonth ? Promise.resolve(null) : getStatsSessions(month, today),
     ]);
-    return { stations, filters, prev, rows, cancels, roster };
+    return { stations, filters, prev, rows, cancels, roster, expenses, target, month, monthRows: monthRows ?? rows };
   });
   if (!page) redirect('/admin/login');
 
@@ -87,7 +106,7 @@ export default async function StatsPage({
     );
   }
 
-  const { stations, filters, prev, rows, cancels, roster } = page.data;
+  const { stations, filters, prev, rows, cancels, roster, expenses, target, month, monthRows } = page.data;
   const inRange = (from: string, to: string) => rows.filter((r) => r.day >= from && r.day <= to && matches(r, filters));
   const current = inRange(filters.from, filters.to);
   const before = filters.compare ? inRange(prev.from, prev.to) : null;
@@ -112,6 +131,21 @@ export default async function StatsPage({
   const guests = topGuests(current);
   const team = byStaff(current, cancels, roster);
 
+  // money out: null when 0008 has not been run on the live project yet
+  const spentRows = expenses?.filter((e) => e.day >= filters.from && e.day <= filters.to) ?? null;
+  const spentBefore = expenses && filters.compare ? expenses.filter((e) => e.day >= prev.from && e.day <= prev.to) : null;
+  const spent = spentRows ? spentRows.reduce((sum, e) => sum + e.amount, 0) : null;
+  const spentThen = spentBefore ? spentBefore.reduce((sum, e) => sum + e.amount, 0) : null;
+  // expenses belong to the whole shop: profit against one bay or one payment method would lie
+  const sliced = Boolean(filters.bay || filters.kind || filters.pay || filters.players);
+  const monthEarned = monthRows
+    .filter((r) => r.day >= month && (r.payment_method === 'cash' || r.payment_method === 'upi'))
+    .reduce((sum, r) => sum + (r.amount ?? 0), 0);
+  const progress = target === null ? null : targetProgress(month, target, monthEarned, today, nowHour);
+  const exportQuery = new URLSearchParams(
+    Object.entries(params).flatMap(([k, v]) => (typeof v === 'string' ? [[k, v]] : [])),
+  ).toString();
+
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-5">
       <header className="flex flex-wrap items-end justify-between gap-3 px-1">
@@ -125,6 +159,16 @@ export default async function StatsPage({
             {filters.compare ? ` · compared with ${label(prev.from)} – ${label(prev.to)}` : ''}
           </p>
         </div>
+        <div className="flex gap-2">
+          <a href={`/admin/stats/export?${exportQuery}`} className={exportClass} download>
+            ⬇ Sessions CSV
+          </a>
+          {spentRows !== null && (
+            <a href={`/admin/stats/export?${exportQuery}${exportQuery ? '&' : ''}what=expenses`} className={exportClass} download>
+              ⬇ Expenses CSV
+            </a>
+          )}
+        </div>
       </header>
 
       <StatsFiltersBar
@@ -135,7 +179,32 @@ export default async function StatsPage({
         bucket={bucket}
       />
 
-      <KpiGrid now={now} then={then} />
+      <KpiGrid now={now} then={then} spent={sliced ? null : spent} spentThen={sliced ? null : spentThen} />
+      {sliced && spent !== null && (
+        <p className="-mt-2 px-1 text-[0.8rem] text-dimmer">Profit is hidden while a bay, type, payment or group filter is on: expenses belong to the whole shop.</p>
+      )}
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
+        <Card title="Monthly target" note="Money in this month against what you are aiming for. The tick is where the month should be by today.">
+          {progress ? <TargetCard progress={progress} /> : <NeedsMigration />}
+        </Card>
+        <Card title="Money out" note="Expenses in the range, by category.">
+          {spentRows === null ? (
+            <NeedsMigration />
+          ) : spentRows.length === 0 ? (
+            <p className="py-6 text-center text-[0.9rem] text-dim">No expenses in this range. Add them below.</p>
+          ) : (
+            <Bars
+              lines={expensesByCategory(spentRows).map((c) => ({
+                label: c.label,
+                value: c.amount,
+                shown: rupees(c.amount),
+                sub: `${c.count} payment${c.count > 1 ? 's' : ''} · ${percent(spent ? c.amount / spent : 0)} of money out`,
+              }))}
+            />
+          )}
+        </Card>
+      </div>
 
       <Card title="Money in" note="Cash + UPI. Pending stacked on top until it is collected.">
         {now.sessions === 0 ? <Empty /> : <StatsTrend points={points} compare={filters.compare} />}
@@ -229,6 +298,10 @@ export default async function StatsPage({
           />
         )}
       </Card>
+
+      <Card title="Expenses" note="Rent, bills, salaries, restocks: everything paid out. Only you can see or change these; every change is kept in the log.">
+        {spentRows === null ? <NeedsMigration /> : <ExpensesPanel expenses={spentRows} today={today} />}
+      </Card>
     </div>
   );
 }
@@ -262,7 +335,18 @@ type Kpi = {
   upIsBad?: boolean;
 };
 
-function KpiGrid({ now, then }: { now: Summary; then: Summary | null }) {
+function KpiGrid({
+  now,
+  then,
+  spent,
+  spentThen,
+}: {
+  now: Summary;
+  then: Summary | null;
+  /** Null hides the money-out tiles (no table yet, or a filter that makes profit meaningless). */
+  spent: number | null;
+  spentThen: number | null;
+}) {
   const avgBill = now.sessions ? (now.revenue + now.pending) / now.sessions : 0;
   const avgBillBefore = then?.sessions ? (then.revenue + then.pending) / then.sessions : null;
   const avgLen = now.sessions ? now.minutes / now.sessions : 0;
@@ -312,8 +396,25 @@ function KpiGrid({ now, then }: { now: Summary; then: Summary | null }) {
     },
   ];
 
+  if (spent !== null) {
+    const profit = now.revenue - spent;
+    const profitThen = then && spentThen !== null ? then.revenue - spentThen : null;
+    tiles.splice(
+      1,
+      0,
+      { label: 'Money out', value: rupees(spent), sub: 'expenses entered', change: delta(spent, spentThen), upIsBad: true },
+      {
+        label: 'Profit',
+        value: `${profit < 0 ? '−' : ''}${rupees(Math.abs(profit))}`,
+        sub: now.revenue ? `${percent(profit / now.revenue)} of money in` : undefined,
+        // a swing from loss to profit has no honest percentage
+        change: profitThen !== null && profitThen > 0 ? delta(profit, profitThen) : null,
+      },
+    );
+  }
+
   return (
-    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <dl className={`grid grid-cols-2 gap-3 ${tiles.length > 8 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
       {tiles.map((t) => (
         <div key={t.label} className="min-w-0 border border-edge bg-surface p-4">
           <dt className="eyebrow text-dimmer">{t.label}</dt>
@@ -459,5 +560,17 @@ function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+const exportClass =
+  'inline-flex min-h-10 items-center rounded-full border border-edge-hi px-3.5 text-[0.82rem] text-dim transition-colors hover:border-accent hover:text-paper';
+
+function NeedsMigration() {
+  return (
+    <p className="border border-edge-hi bg-surface-hi/60 p-3 text-[0.85rem] text-dim">
+      One-time setup: run <span className="font-mono text-paper">supabase/migrations/0008_expenses_and_targets.sql</span> in
+      the Supabase SQL editor, then reload.
+    </p>
   );
 }

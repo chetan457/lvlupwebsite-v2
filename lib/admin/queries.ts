@@ -5,7 +5,7 @@ import { cache } from 'react';
 import { supabaseConfigured, supabaseServer } from '@/lib/supabase/server';
 
 import { businessDay } from './billing';
-import type { StatsCancel, StatsSession, StatsStation } from './stats';
+import type { Expense, StatsCancel, StatsSession, StatsStation } from './stats';
 import { devTiming, logTiming, since } from './timing';
 import type {
   DayClosure,
@@ -381,4 +381,36 @@ export async function getStatsCancels(from: string, to: string): Promise<StatsCa
     .order('at', { ascending: true })
     .limit(1000);
   return (unwrap(result, 'the cancellations') ?? []) as StatsCancel[];
+}
+
+/**
+ * A table from a migration that may not have been run on the live project
+ * yet. Stats keeps working without it and says which file to run, instead of
+ * the whole screen failing.
+ */
+function missingTable(error: { message: string; code?: string } | null): boolean {
+  return !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache/i.test(error.message));
+}
+
+/** Expenses with a day in [from, to], newest first. Null when 0008 has not been run. */
+export async function getExpenses(from: string, to: string): Promise<Expense[] | null> {
+  const supabase = await supabaseServer();
+  const result = await supabase
+    .from('expenses')
+    .select('id, day, category, amount, note, created_at')
+    .gte('day', from)
+    .lte('day', to)
+    .order('day', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(2000);
+  if (missingTable(result.error)) return null;
+  return (unwrap(result, 'the expenses') ?? []) as Expense[];
+}
+
+/** The month's target in rupees, 0 when none is set, null when 0008 has not been run. */
+export async function getMonthlyTarget(month: string): Promise<number | null> {
+  const supabase = await supabaseServer();
+  const result = await supabase.from('monthly_targets').select('revenue').eq('month', month).maybeSingle();
+  if (missingTable(result.error)) return null;
+  return (unwrap(result, 'the monthly target') as { revenue: number } | null)?.revenue ?? 0;
 }

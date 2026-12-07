@@ -100,7 +100,7 @@ export function dayCount(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 }
 
-const monthStart = (day: string) => `${day.slice(0, 7)}-01`;
+export const monthStart = (day: string) => `${day.slice(0, 7)}-01`;
 const monthEnd = (day: string) => addDays(monthStart(addDays(monthStart(day), 32)), -1);
 
 /* ---------- filters from the URL ---------- */
@@ -572,4 +572,82 @@ export function byStaff(
   }
   for (const c of cancels) line(c.actor, c.actor_name).cancels += 1;
   return [...lines.values()].sort((a, b) => b.closed - a.closed || b.started - a.started);
+}
+
+/* ---------- phase 3: money out and the month's target ---------- */
+
+export const EXPENSE_CATEGORIES = [
+  { id: 'rent', label: 'Rent' },
+  { id: 'electricity', label: 'Electricity' },
+  { id: 'internet', label: 'Internet' },
+  { id: 'salaries', label: 'Salaries' },
+  { id: 'snacks', label: 'Snacks & drinks' },
+  { id: 'games', label: 'Games & subscriptions' },
+  { id: 'maintenance', label: 'Repairs & maintenance' },
+  { id: 'marketing', label: 'Marketing' },
+  { id: 'other', label: 'Other' },
+] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number]['id'];
+
+export const isExpenseCategory = (value: string): value is ExpenseCategory =>
+  EXPENSE_CATEGORIES.some((c) => c.id === value);
+
+export const categoryLabel = (id: string) => EXPENSE_CATEGORIES.find((c) => c.id === id)?.label ?? id;
+
+export type Expense = {
+  id: string;
+  day: string;
+  category: ExpenseCategory;
+  amount: number;
+  note: string | null;
+  created_at: string;
+};
+
+export function expensesByCategory(expenses: Expense[]): { id: ExpenseCategory; label: string; amount: number; count: number }[] {
+  return EXPENSE_CATEGORIES.map((c) => {
+    const these = expenses.filter((e) => e.category === c.id);
+    return { id: c.id, label: c.label, amount: these.reduce((sum, e) => sum + e.amount, 0), count: these.length };
+  })
+    .filter((c) => c.count > 0)
+    .sort((a, b) => b.amount - a.amount);
+}
+
+export type TargetProgress = {
+  month: string;
+  target: number;
+  earned: number;
+  daysInMonth: number;
+  /** Days gone, today counted as half (the shop is open part of it). */
+  daysGone: number;
+  /** Where the month lands if the rest goes like the days so far. */
+  projected: number;
+  /** What each remaining day needs to hit the target, today included. */
+  perDayNeeded: number;
+};
+
+export function targetProgress(month: string, target: number, earned: number, today: string, nowHour: number): TargetProgress {
+  const daysInMonth = dayCount(monthStart(month), monthEnd(month));
+  const isCurrent = today.slice(0, 7) === month.slice(0, 7);
+  const todayShare = Math.min(Math.max((nowHour - OPEN_HOUR) / OPEN_HOURS_PER_DAY, 0), 1);
+  const daysGone = isCurrent ? Number(today.slice(8, 10)) - 1 + todayShare : daysInMonth;
+  const projected = daysGone > 0 ? Math.round((earned / daysGone) * daysInMonth) : 0;
+  const daysLeft = Math.max(daysInMonth - daysGone, 0);
+  const perDayNeeded = daysLeft > 0 ? Math.max(Math.ceil((target - earned) / daysLeft), 0) : 0;
+  return { month, target, earned, daysInMonth, daysGone, projected, perDayNeeded };
+}
+
+
+/* ---------- CSV ---------- */
+
+function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  // a cell starting with = + - @ runs as a formula in Excel and Sheets
+  if (/^[=+\-@\t\r]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text)) text = `'${text}`;
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+export function toCsv(head: string[], rows: unknown[][]): string {
+  // BOM so Excel opens ₹ and Gujarati names as UTF-8
+  return '﻿' + [head, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
