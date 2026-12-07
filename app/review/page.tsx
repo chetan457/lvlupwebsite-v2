@@ -36,7 +36,7 @@ export default function ReviewPage() {
             'radial-gradient(60% 55% at 15% 0%, rgba(0,168,255,0.28), transparent 70%), radial-gradient(50% 50% at 95% 10%, rgba(168,85,247,0.25), transparent 70%)',
         }}
       />
-      <ReviewPicker lines={reviewLines} tags={reviewTags} reviewUrl={site.googleReviewUrl} />
+      <ReviewPicker lines={reviewLines} tags={reviewTags} reviewUrl={site.googleReviewUrl} appUrl={site.googleReviewAppUrl} />
     </main>
   );
 }

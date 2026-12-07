@@ -7,7 +7,10 @@ import type { ReviewLine, ReviewTag } from '@/content/review-lines';
 type Props = {
   lines: ReviewLine[];
   tags: { id: ReviewTag; label: string }[];
+  /** Google's web "write a review" box: desktops. */
   reviewUrl: string;
+  /** The listing's Maps page on its reviews tab: phones open it in the Maps app. */
+  appUrl: string;
 };
 
 const TAG_EMOJI: Record<ReviewTag | 'all', string> = {
@@ -22,7 +25,11 @@ const TAG_EMOJI: Record<ReviewTag | 'all', string> = {
 
 const PICKS = 3;
 
-/** How long the paste hint stays up before Google opens on its own. */
+/**
+ * How long the paste hint stays up before Google opens on its own (desktop
+ * only: a phone hands a link to the Maps app only from a tap, so there the
+ * guest taps "open Google Maps" instead).
+ */
 const HINT_MS = 4500;
 
 type Platform = 'ios' | 'android' | 'other';
@@ -34,16 +41,29 @@ function detectPlatform(): Platform {
   return 'other';
 }
 
+/**
+ * Where the button goes. Android gets an intent that names the Maps app, so it
+ * opens there even when links default to a browser, with the web page as the
+ * fallback; an iPhone opens the same link in Google Maps when it is installed
+ * (a universal link) and in Safari when not.
+ */
+function targetFor(platform: Platform, reviewUrl: string, appUrl: string) {
+  if (platform === 'other') return reviewUrl;
+  if (platform === 'ios') return appUrl;
+  const rest = appUrl.replace(/^https:\/\//, '');
+  return `intent://${rest}#Intent;scheme=https;package=com.google.android.apps.maps;S.browser_fallback_url=${encodeURIComponent(appUrl)};end`;
+}
+
 /** The paste step in the words the guest's own phone will show them. */
 const PASTE_STEP: Record<Platform, { icon: string; text: string }[]> = {
   ios: [
-    { icon: '⭐', text: 'tap your stars' },
+    { icon: '⭐', text: 'tap your stars under Rate and review' },
     { icon: '👆', text: 'tap the review box' },
     { icon: '📋', text: 'tap Paste on the bubble (tap Allow Paste if iPhone asks)' },
     { icon: '🚀', text: 'tap Post' },
   ],
   android: [
-    { icon: '⭐', text: 'tap your stars' },
+    { icon: '⭐', text: 'tap your stars under Rate and review' },
     { icon: '👆', text: 'tap the review box' },
     { icon: '📋', text: 'tap your review in the strip above the keyboard (or hold the box → Paste)' },
     { icon: '🚀', text: 'tap Post' },
@@ -102,7 +122,7 @@ async function copy(text: string) {
  * prefilled, so the last step copies the text and opens Google's own review box
  * for the guest to pick stars, paste and post.
  */
-export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
+export function ReviewPicker({ lines, tags, reviewUrl, appUrl }: Props) {
   const [tag, setTag] = useState<ReviewTag | 'all'>('all');
   const [options, setOptions] = useState<ReviewLine[]>([]);
   const [round, setRound] = useState(0);
@@ -124,13 +144,15 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
 
   // drawn after mount: a server-rendered shuffle would differ from the client's and fail hydration
   useEffect(() => setPlatform(detectPlatform()), []);
+  const target = targetFor(platform, reviewUrl, appUrl);
+  const onPhone = platform !== 'other';
 
-  // the hint counts down, then hands over to Google; "open now" skips the wait
+  // desktop: the hint counts down, then hands over to Google; "open now" skips the wait
   useEffect(() => {
-    if (status !== 'copied') return;
+    if (status !== 'copied' || onPhone) return;
     const timer = window.setTimeout(() => window.location.assign(reviewUrl), HINT_MS);
     return () => window.clearTimeout(timer);
-  }, [status, reviewUrl]);
+  }, [status, reviewUrl, onPhone]);
 
   useEffect(() => {
     shuffle();
@@ -286,7 +308,7 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
       </div>
 
       <a
-        href={reviewUrl}
+        href={target}
         className="mt-4 self-center text-[0.85rem] text-dimmer underline decoration-white/20 underline-offset-4 hover:text-paper"
       >
         nah, I’ll write my own → straight to Google
@@ -295,7 +317,7 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
       {status === 'failed' && (
         <p role="alert" className="mt-4 rounded-2xl border border-alarm/40 bg-alarm/10 p-3 text-[0.88rem] text-paper">
           couldn’t copy automatically 😅 long-press the text above, copy it, then{' '}
-          <a href={reviewUrl} className="underline">
+          <a href={target} className="underline">
             open Google
           </a>
           .
@@ -330,13 +352,15 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
                 </li>
               ))}
             </ol>
-            {/* drains over HINT_MS so the guest can see when Google will open */}
-            <div className="mt-4 h-1 overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full origin-left rounded-full bg-gradient-to-r from-accent to-[#8b5cf6]"
-                style={{ animation: `hint-drain ${HINT_MS}ms linear forwards` }}
-              />
-            </div>
+            {/* desktop: drains over HINT_MS so the guest can see when Google will open */}
+            {!onPhone && (
+              <div className="mt-4 h-1 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full origin-left rounded-full bg-gradient-to-r from-accent to-[#8b5cf6]"
+                  style={{ animation: `hint-drain ${HINT_MS}ms linear forwards` }}
+                />
+              </div>
+            )}
             <div className="mt-4 grid grid-cols-[auto_1fr] gap-2">
               <button
                 type="button"
@@ -346,10 +370,10 @@ export function ReviewPicker({ lines, tags, reviewUrl }: Props) {
                 back
               </button>
               <a
-                href={reviewUrl}
+                href={target}
                 className="flex min-h-13 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-accent to-[#8b5cf6] px-4 text-[1rem] font-semibold text-white"
               >
-                open Google now <span aria-hidden>→</span>
+                {onPhone ? 'open Google Maps' : 'open Google now'} <span aria-hidden>→</span>
               </a>
             </div>
           </div>

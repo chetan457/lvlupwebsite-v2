@@ -79,9 +79,14 @@ export const site = {
    * share link on 2026-12-04 (kgmid /g/11p2dm_zwx, feature id
    * 0x395e5b89c1bef8f5:0x94d8e587bca70734). `googleReviewUrl` opens Google's own
    * "write a review" box; Google offers no way to fill in its text or stars.
+   * `googleReviewAppUrl` is the listing's Maps page on its reviews tab: phones
+   * hand it to the Google Maps app (signed in, "Rate and review" on top), where
+   * the writereview link would stay in the browser.
    */
   googlePlaceId: 'ChIJ9fi-wYlbXjkRNAenvIfl2JQ',
   googleReviewUrl: 'https://search.google.com/local/writereview?placeid=ChIJ9fi-wYlbXjkRNAenvIfl2JQ',
+  googleReviewAppUrl:
+    'https://www.google.com/maps/place/LVLUP+%7C+Gaming+lounge/@22.6727746,72.8819198,17z/data=!4m8!3m7!1s0x395e5b89c1bef8f5:0x94d8e587bca70734!8m2!3d22.6727746!4d72.8844947!9m1!1b1!16s%2Fg%2F11p2dm_zwx',
   priceRange: '₹₹',
   currency: 'INR',
 
