@@ -1,0 +1,308 @@
+import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+
+import { StatsFiltersBar } from '@/components/admin/stats-filters';
+import { StatsTrend } from '@/components/admin/stats-trend';
+import { businessDay, rupees } from '@/lib/admin/billing';
+import { getStatsSessions, getStatsStations, pageStaffWith } from '@/lib/admin/queries';
+import {
+  OPEN_HOUR,
+  CLOSE_HOUR,
+  PAY_SERIES,
+  autoBucket,
+  byBay,
+  dayCount,
+  delta,
+  matches,
+  openHoursFor,
+  parseFilters,
+  previousRange,
+  summarise,
+  trend,
+  type StatsStation,
+  type Summary,
+} from '@/lib/admin/stats';
+
+export const metadata: Metadata = { title: 'Stats' };
+
+/* Reads the signed-in staff row and live money: never prerendered, never cached. */
+export const dynamic = 'force-dynamic';
+
+/** The hour of the day in the shop, whatever timezone the server runs in. */
+function shopHour(now = new Date()): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: 'numeric',
+    minute: 'numeric',
+    hourCycle: 'h23',
+    timeZone: 'Asia/Kolkata',
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return get('hour') + get('minute') / 60;
+}
+
+const RANGE_LABEL = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const label = (day: string) => RANGE_LABEL.format(new Date(`${day}T00:00:00Z`));
+
+/**
+ * How the business is doing, for the owner.
+ *
+ * One read covers the chosen range and the period before it (for the deltas);
+ * every filter after that is arithmetic in lib/admin/stats.ts. Only closed
+ * sessions count: a running one has no bill yet. Money in is cash + UPI;
+ * pending is shown on its own, as what is still owed.
+ */
+export default async function StatsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const today = businessDay();
+
+  const page = await pageStaffWith('stats', async () => {
+    const stations = await getStatsStations();
+    const filters = parseFilters(params, today, stations);
+    const prev = previousRange(filters);
+    const rows = await getStatsSessions(filters.compare ? prev.from : filters.from, filters.to);
+    return { stations, filters, prev, rows };
+  });
+  if (!page) redirect('/admin/login');
+
+  if (page.staff.role !== 'owner') {
+    return (
+      <div className="mx-auto max-w-md border border-edge bg-surface p-6 text-center">
+        <p className="eyebrow text-dimmer">Stats</p>
+        <p className="mt-2 text-paper">Only the owner can see the business numbers.</p>
+      </div>
+    );
+  }
+
+  const { stations, filters, prev, rows } = page.data;
+  const inRange = (from: string, to: string) => rows.filter((r) => r.day >= from && r.day <= to && matches(r, filters));
+  const current = inRange(filters.from, filters.to);
+  const before = filters.compare ? inRange(prev.from, prev.to) : null;
+
+  // bays that could have been sold under this filter: the chosen one, or every active one of the kind
+  const forSale: StatsStation[] = stations.filter(
+    (s) => (filters.bay ? s.id === filters.bay : s.active) && (!filters.kind || s.kind_id === filters.kind),
+  );
+  const nowHour = shopHour();
+  const perBayNow = openHoursFor(filters.from, filters.to, 1, today, nowHour);
+  const perBayBefore = openHoursFor(prev.from, prev.to, 1, today, nowHour);
+  const now = summarise(current, perBayNow * forSale.length);
+  const then = before ? summarise(before, perBayBefore * forSale.length) : null;
+
+  const bucket = filters.by ?? autoBucket(filters.from, filters.to);
+  const points = trend(current, filters, bucket, before ? { rows: before, ...prev } : null);
+  const bays = byBay(current, forSale, perBayNow);
+  const days = dayCount(filters.from, filters.to);
+
+  return (
+    <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-5">
+      <header className="flex flex-wrap items-end justify-between gap-3 px-1">
+        <div>
+          <p className="eyebrow">Stats</p>
+          <h1 className="font-display text-3xl font-semibold tracking-tight text-paper sm:text-4xl">
+            {filters.from === filters.to ? label(filters.from) : `${label(filters.from)} – ${label(filters.to)}`}
+          </h1>
+          <p className="mt-1 text-[0.85rem] text-dim">
+            {days} day{days > 1 ? 's' : ''} · open {OPEN_HOUR}:00–{CLOSE_HOUR}:00
+            {filters.compare ? ` · compared with ${label(prev.from)} – ${label(prev.to)}` : ''}
+          </p>
+        </div>
+      </header>
+
+      <StatsFiltersBar
+        key={`${filters.from}-${filters.to}`}
+        filters={filters}
+        stations={stations}
+        today={today}
+        bucket={bucket}
+      />
+
+      <KpiGrid now={now} then={then} />
+
+      <Card title="Money in" note="Cash + UPI. Pending stacked on top until it is collected.">
+        {now.sessions === 0 ? <Empty /> : <StatsTrend points={points} compare={filters.compare} />}
+      </Card>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <Card title="By bay" note="Money in, with play time and how full each bay was while open.">
+          <BayBars bays={bays} />
+        </Card>
+        <Card title="Cash vs UPI" note="Every bill in the range, by how it was paid.">
+          <PaySplit summary={now} />
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- pieces ---------- */
+
+function Card({ title, note, children }: { title: string; note: string; children: React.ReactNode }) {
+  return (
+    <section className="min-w-0 border border-edge bg-surface p-4 sm:p-5">
+      <h2 className="font-display text-[1.15rem] font-semibold text-paper">{title}</h2>
+      <p className="mb-4 mt-0.5 text-[0.8rem] text-dimmer">{note}</p>
+      {children}
+    </section>
+  );
+}
+
+function Empty() {
+  return <p className="py-10 text-center text-[0.9rem] text-dim">No closed sessions match these filters.</p>;
+}
+
+const hours = (minutes: number) => `${(minutes / 60).toFixed(minutes < 600 ? 1 : 0)} h`;
+const percent = (v: number) => `${Math.round(v * 100)}%`;
+
+type Kpi = {
+  label: string;
+  value: string;
+  sub?: string;
+  /** Change against the previous period. */
+  change: number | null;
+  /** True where a rise is bad news (discounts, money owed). */
+  upIsBad?: boolean;
+};
+
+function KpiGrid({ now, then }: { now: Summary; then: Summary | null }) {
+  const avgBill = now.sessions ? (now.revenue + now.pending) / now.sessions : 0;
+  const avgBillBefore = then?.sessions ? (then.revenue + then.pending) / then.sessions : null;
+  const avgLen = now.sessions ? now.minutes / now.sessions : 0;
+  const avgLenBefore = then?.sessions ? then.minutes / then.sessions : null;
+  const usage = now.openHours ? now.minutes / 60 / now.openHours : null;
+  const usageBefore = then?.openHours ? then.minutes / 60 / then.openHours : null;
+
+  const tiles: Kpi[] = [
+    {
+      label: 'Money in',
+      value: rupees(now.revenue),
+      sub: `UPI ${rupees(now.upi)} · Cash ${rupees(now.cash)}`,
+      change: delta(now.revenue, then?.revenue),
+    },
+    { label: 'Sessions', value: String(now.sessions), sub: `${hours(now.minutes)} played`, change: delta(now.sessions, then?.sessions) },
+    { label: 'Average bill', value: rupees(Math.round(avgBill)), change: delta(avgBill, avgBillBefore) },
+    {
+      label: 'Average session',
+      value: `${Math.round(avgLen)} min`,
+      change: delta(avgLen, avgLenBefore),
+    },
+    {
+      label: 'Bay usage',
+      value: usage === null ? '—' : percent(usage),
+      sub: `${hours(now.minutes)} of ${Math.round(now.openHours)} h open`,
+      change: usage !== null && usageBefore ? delta(usage, usageBefore) : null,
+    },
+    {
+      label: 'Discounts',
+      value: rupees(now.discount),
+      sub: 'quoted minus settled',
+      change: delta(now.discount, then?.discount),
+      upIsBad: true,
+    },
+    {
+      label: 'Pending dues',
+      value: rupees(now.pending),
+      sub: 'billed, not collected',
+      change: delta(now.pending, then?.pending),
+      upIsBad: true,
+    },
+    {
+      label: 'Repeat guests',
+      value: now.guests ? percent(now.repeatGuests / now.guests) : '—',
+      sub: `${now.repeatGuests} of ${now.guests} phone numbers came back`,
+      change: null,
+    },
+  ];
+
+  return (
+    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {tiles.map((t) => (
+        <div key={t.label} className="min-w-0 border border-edge bg-surface p-4">
+          <dt className="eyebrow text-dimmer">{t.label}</dt>
+          <dd className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
+            <span className="font-mono text-2xl tabular-nums text-paper">{t.value}</span>
+            {then && <Change value={t.change} upIsBad={t.upIsBad} />}
+          </dd>
+          {t.sub && <dd className="mt-1 truncate text-[0.78rem] text-dimmer">{t.sub}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Arrow + sign + number: never colour alone. */
+function Change({ value, upIsBad = false }: { value: number | null; upIsBad?: boolean }) {
+  if (value === null) return <span className="font-mono text-[0.78rem] text-dimmer">—</span>;
+  const flat = Math.abs(value) < 0.005;
+  const good = flat ? null : value > 0 !== upIsBad;
+  const arrow = flat ? '■' : value > 0 ? '▲' : '▼';
+  return (
+    <span
+      className={`font-mono text-[0.8rem] tabular-nums ${good === null ? 'text-dim' : good ? 'text-live' : 'text-alarm'}`}
+      title="Against the previous period"
+    >
+      {arrow} {flat ? '0%' : `${value > 0 ? '+' : '−'}${Math.round(Math.abs(value) * 100)}%`}
+    </span>
+  );
+}
+
+function BayBars({ bays }: { bays: ReturnType<typeof byBay> }) {
+  const top = Math.max(...bays.map((b) => b.revenue), 0);
+  if (!bays.length || bays.every((b) => b.sessions === 0)) return <Empty />;
+  return (
+    <ul className="grid gap-3.5">
+      {bays.map((b) => (
+        <li key={b.id} className="grid gap-1.5">
+          <div className="flex items-baseline justify-between gap-3 text-[0.88rem]">
+            <span className="truncate text-paper">
+              {b.name}
+              {b.kind_label ? <span className="text-dimmer"> · {b.kind_label}</span> : null}
+            </span>
+            <span className="shrink-0 font-mono tabular-nums text-paper">{rupees(b.revenue)}</span>
+          </div>
+          <div className="h-2.5 overflow-hidden rounded-full bg-white/[0.04]">
+            <div
+              className="h-full rounded-full bg-accent"
+              style={{ width: top ? `${Math.max((b.revenue / top) * 100, b.revenue ? 1.5 : 0)}%` : 0 }}
+            />
+          </div>
+          <p className="font-mono text-[0.75rem] tabular-nums text-dimmer">
+            {b.sessions} sessions · {hours(b.minutes)}
+            {b.usage !== null ? ` · ${percent(b.usage)} used` : ''}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PaySplit({ summary }: { summary: Summary }) {
+  const total = summary.upi + summary.cash + summary.pending;
+  if (!total) return <Empty />;
+  return (
+    <div className="grid gap-4">
+      <div className="flex h-4 gap-[2px] overflow-hidden rounded-full" role="img" aria-label="Share of bills by payment method">
+        {PAY_SERIES.map((s) =>
+          summary[s.id] ? <div key={s.id} style={{ flexGrow: summary[s.id], background: s.color }} /> : null,
+        )}
+      </div>
+      <dl className="grid gap-2.5">
+        {PAY_SERIES.map((s) => (
+          <div key={s.id} className="flex items-center justify-between gap-3 text-[0.9rem]">
+            <dt className="flex items-center gap-2 text-dim">
+              <span aria-hidden className="size-2.5 rounded-[3px]" style={{ background: s.color }} />
+              {s.label}
+            </dt>
+            <dd className="font-mono tabular-nums text-paper">
+              {rupees(summary[s.id])}{' '}
+              <span className="text-dimmer">{percent(summary[s.id] / total)}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}

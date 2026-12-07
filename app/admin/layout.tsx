@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { AdminNav } from '@/components/admin/admin-nav';
+import { pageStaff } from '@/lib/admin/queries';
 
 /**
  * The console shell.
@@ -17,10 +18,12 @@ export const metadata: Metadata = {
   title: { default: 'Ops console', template: '%s · LVL UP ops' },
 };
 
-export default function AdminLayout({ children }: { children: React.ReactNode }) {
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
+  // the same cached lookup the page's own guard makes: only decides which tabs show
+  const staff = await pageStaff();
   return (
     <main id="main" data-ops className="min-h-dvh bg-room text-paper">
-      <AdminNav />
+      <AdminNav owner={staff?.role === 'owner'} />
       {/* no shell, no gutter token: a tool wants the whole width, and a phone wants all of it */}
       <div
         className="px-2 pt-2 sm:px-3 sm:pt-3"

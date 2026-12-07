@@ -5,6 +5,7 @@ import { cache } from 'react';
 import { supabaseConfigured, supabaseServer } from '@/lib/supabase/server';
 
 import { businessDay } from './billing';
+import type { StatsSession, StatsStation } from './stats';
 import { devTiming, logTiming, since } from './timing';
 import type {
   DayClosure,
@@ -299,4 +300,65 @@ export async function getStaffRoster(): Promise<Staff[]> {
   const supabase = await supabaseServer();
   const result = await supabase.from('staff').select('*').order('created_at', { ascending: true });
   return (unwrap(result, 'the roster') ?? []) as Staff[];
+}
+
+/**
+ * The signed-in staff row for chrome that is not a page (the nav), once per
+ * request — the same cached lookups a page's guard makes, so no extra trip.
+ */
+export const pageStaff = cache(async (): Promise<Staff | null> => {
+  const id = await pageUserId();
+  return id ? staffById(id) : null;
+});
+
+/** Every station with its kind's label, for the Stats filters. Retired ones included: old sessions still name them. */
+export async function getStatsStations(): Promise<StatsStation[]> {
+  const supabase = await supabaseServer();
+  const result = await supabase
+    .from('stations')
+    .select('id, name, kind_id, active, station_kinds(label)')
+    .order('sort', { ascending: true })
+    .order('name', { ascending: true });
+  return (unwrap(result, 'the stations') ?? []).map((row) => {
+    const { station_kinds: kind, ...station } = row as typeof row & { station_kinds: { label: string } | null };
+    return { ...station, kind_label: kind?.label ?? station.kind_id } as StatsStation;
+  });
+}
+
+const STATS_PAGE = 1000;
+
+/**
+ * Every closed session whose day falls in [from, to], oldest first.
+ *
+ * Read in pages: PostgREST caps one response at 1,000 rows, and a quiet cap
+ * would make a busy month look like a slow one.
+ */
+export async function getStatsSessions(from: string, to: string): Promise<StatsSession[]> {
+  const supabase = await supabaseServer();
+  const out: StatsSession[] = [];
+  for (let offset = 0; ; offset += STATS_PAGE) {
+    const result = await supabase
+      .from('play_sessions')
+      .select(
+        'id, station_id, players, day, started_at, billed_minutes, quoted_amount, amount, payment_method, guest_phone, stations(name, kind_id)',
+      )
+      .gte('day', from)
+      .lte('day', to)
+      .not('ended_at', 'is', null)
+      .order('started_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(offset, offset + STATS_PAGE - 1);
+    const rows = unwrap(result, 'the sessions for stats') ?? [];
+    for (const row of rows) {
+      const { stations: station, ...session } = row as typeof row & {
+        stations: { name: string; kind_id: string } | null;
+      };
+      out.push({
+        ...(session as Omit<StatsSession, 'station_name' | 'kind_id'>),
+        station_name: station?.name ?? '—',
+        kind_id: station?.kind_id ?? '',
+      });
+    }
+    if (rows.length < STATS_PAGE) return out;
+  }
 }

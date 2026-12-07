@@ -8,17 +8,18 @@ const links = [
   { href: '/admin/pay', label: 'Pay' },
   { href: '/admin/day', label: 'Day sheet' },
   { href: '/admin/stations', label: 'Stations' },
+  { href: '/admin/stats', label: 'Stats', ownerOnly: true },
   { href: '/admin/access', label: 'Access' },
-] as const;
+] as const satisfies readonly { href: string; label: string; ownerOnly?: boolean }[];
 
 /**
  * The only navigation the console has.
  *
- * Five screens, always visible, never behind a menu: staff use this one-handed
+ * Five screens (six for the owner, who also gets Stats), always visible, never behind a menu: staff use this one-handed
  * with a guest waiting, so a tap should never cost two. It scrolls sideways
  * rather than wrapping, so the bar is one row tall at every width.
  */
-export function AdminNav() {
+export function AdminNav({ owner = false }: { owner?: boolean }) {
   const pathname = usePathname();
 
   // the login screen shares this layout but is not part of the console yet
@@ -31,7 +32,7 @@ export function AdminNav() {
       style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
     >
       <ul className="no-scrollbar flex gap-1 overflow-x-auto px-2">
-        {links.map((link) => {
+        {links.filter((link) => owner || !('ownerOnly' in link)).map((link) => {
           const current = link.href === '/admin' ? pathname === '/admin' : pathname.startsWith(link.href);
           return (
             <li key={link.href}>
