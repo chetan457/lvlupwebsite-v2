@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { StationCard } from '@/components/admin/station-card';
+import { ownWriteAt } from '@/lib/admin/own-writes';
 import type { FloorStation } from '@/lib/admin/types';
 import { supabaseBrowser } from '@/lib/supabase/browser';
 
@@ -71,6 +72,9 @@ export function FloorLive({ stations, serverNow }: Props) {
     const requestRefresh = () => {
       // a hidden tab skips it: becoming visible refreshes anyway
       if (disposed || document.hidden || pendingRefresh) return;
+      // this browser's own tap already came back with a fresh floor: its echo waits
+      // for the trailing window instead of rendering the same floor again at once
+      lastRefresh = Math.max(lastRefresh, ownWriteAt());
       const wait = Math.max(0, lastRefresh + REFRESH_GAP_MS - Date.now());
       pendingRefresh = window.setTimeout(refreshNow, wait);
     };

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useOptimistic, useState, useTransition } from 'react';
 
 import {
   cancelSession,
@@ -20,9 +20,90 @@ import {
   runningAmount,
   settlement,
 } from '@/lib/admin/billing';
-import type { FloorStation, PaymentMethod, SessionSegment } from '@/lib/admin/types';
+import { markOwnWrite } from '@/lib/admin/own-writes';
+import type { FloorStation, OpenSession, PaymentMethod, SessionSegment } from '@/lib/admin/types';
 
 import { UpiQrOverlay } from './upi-qr';
+
+/**
+ * A tap at the counter, as the card should show it before the server answers.
+ *
+ * The round trip is a few hundred milliseconds on a good day and seconds on a
+ * cold one; a timer that has not started yet invites a second tap. The card
+ * shows the predicted state at once and the server's floor replaces it when the
+ * action returns — or, if the action fails, the card falls back to what it was
+ * and the error shows, because the transition ends with the old props.
+ */
+type Change =
+  | { kind: 'start'; at: number; guest: string; players: number; rate: number }
+  | { kind: 'pause'; at: number }
+  | { kind: 'resume'; at: number }
+  | { kind: 'stop' };
+
+/** Stands in for the id the database will assign; never sent anywhere. */
+const PENDING = 'pending';
+
+function predict(session: OpenSession | null, change: Change, stationId: string): OpenSession | null {
+  if (change.kind === 'stop') return null;
+
+  if (change.kind === 'start') {
+    const started = new Date(change.at).toISOString();
+    return {
+      id: PENDING,
+      station_id: stationId,
+      guest_name: change.guest.trim(),
+      guest_phone: null,
+      players: change.players,
+      started_at: started,
+      ended_at: null,
+      rate_snapshot: change.rate,
+      billed_minutes: null,
+      quoted_amount: null,
+      amount: null,
+      payment_method: null,
+      note: null,
+      day: '',
+      segments: [
+        { players: change.players, rate_per_hour: change.rate, started_at: started, ended_at: null, billed_minutes: null, amount: null },
+      ],
+      prior_amount: 0,
+      segment_started_at: started,
+      segment_rate: change.rate,
+      paused: false,
+    };
+  }
+
+  if (!session) return session;
+  const at = new Date(change.at).toISOString();
+
+  if (change.kind === 'pause') {
+    if (session.paused || !session.segment_started_at) return session;
+    // the running stretch closes and is priced where it stands, as pause_session does
+    const minutes = billedMinutes(session.segment_started_at, change.at);
+    const amount = runningAmount(session.segment_rate, session.segment_started_at, change.at);
+    return {
+      ...session,
+      segments: session.segments.map((segment) =>
+        segment.ended_at === null ? { ...segment, ended_at: at, billed_minutes: minutes, amount } : segment,
+      ),
+      prior_amount: session.prior_amount + amount,
+      segment_started_at: null,
+      paused: true,
+    };
+  }
+
+  // resume: a fresh stretch at the price the head count costs now
+  if (!session.paused) return session;
+  return {
+    ...session,
+    segments: [
+      ...session.segments,
+      { players: session.players, rate_per_hour: session.segment_rate, started_at: at, ended_at: null, billed_minutes: null, amount: null },
+    ],
+    segment_started_at: at,
+    paused: false,
+  };
+}
 
 type Props = {
   station: FloorStation;
@@ -42,7 +123,9 @@ type Props = {
  * closed with the wrong one.
  */
 export function StationCard({ station, now }: Props) {
-  const session = station.open_session;
+  const [session, predictChange] = useOptimistic(station.open_session, (current, change: Change) =>
+    predict(current, change, station.id),
+  );
   /**
    * What the clock says this session has run up, right now: the stretches
    * already closed by a head-count change, plus the one still running at its
@@ -80,7 +163,10 @@ export function StationCard({ station, now }: Props) {
     run(async () => {
       const result = await setSessionPlayers(session.id, heads);
       setError(result.error);
-      if (!result.error) setDraft(null);
+      if (!result.error) {
+        markOwnWrite();
+        setDraft(null);
+      }
     });
   };
 
@@ -88,7 +174,9 @@ export function StationCard({ station, now }: Props) {
     if (!session) return;
     setError(null);
     run(async () => {
+      predictChange({ kind: paused ? 'resume' : 'pause', at: Date.now() });
       const result = await (paused ? resumeSession(session.id) : pauseSession(session.id));
+      if (!result.error) markOwnWrite();
       setError(result.error);
     });
   };
@@ -100,6 +188,7 @@ export function StationCard({ station, now }: Props) {
       const result = await cancelSession(session.id, reason);
       setError(result.error);
       if (!result.error) {
+        markOwnWrite();
         setCancelling(false);
         setReason('');
       }
@@ -111,10 +200,13 @@ export function StationCard({ station, now }: Props) {
 
   const onStart = () => {
     setError(null);
+    const count = Number.parseInt(players, 10) || 1;
     run(async () => {
-      const result = await startSession(station.id, guest, Number.parseInt(players, 10) || 1, phone);
+      predictChange({ kind: 'start', at: Date.now(), guest, players: count, rate: plannedRate });
+      const result = await startSession(station.id, guest, count, phone);
       setError(result.error);
       if (!result.error) {
+        markOwnWrite();
         setGuest('');
         setPlayers('1');
         setPhone('');
@@ -129,9 +221,11 @@ export function StationCard({ station, now }: Props) {
     const typed = settled.trim();
     const override = typed === '' || Number(typed) === quoted ? undefined : Number(typed);
     run(async () => {
+      predictChange({ kind: 'stop' });
       const result = await stopSession(session.id, payment, override);
       setError(result.error);
       if (!result.error) {
+        markOwnWrite();
         setBilling(false);
         setSettled('');
       }

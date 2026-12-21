@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 
 import { supabaseServer } from '@/lib/supabase/server';
 
-import { currentStaff } from './queries';
+import { currentStaff, pageUserId } from './queries';
 import { isExpenseCategory } from './stats';
 import type { PaymentMethod } from './types';
 
@@ -48,13 +48,27 @@ async function guard() {
   return { staff, error: null };
 }
 
+/**
+ * The gate for the session actions, which are every tap at the counter: a
+ * verified signed-in user, checked locally from the access token.
+ *
+ * `guard()` would cost two more sequential round trips (Auth, then `staff`)
+ * before the write, and neither adds a check that is not already made: the
+ * middleware has run `getUser()` on this very POST, and each of these calls a
+ * SECURITY DEFINER function that raises 'not allowed' unless `auth.uid()` has
+ * an active staff row. Actions that check a role in code still use `guard()`.
+ */
+async function signedIn(): Promise<string | null> {
+  return (await pageUserId()) ? null : 'Sign in again.';
+}
+
 export async function startSession(
   stationId: string,
   guestName: string,
   players: number,
   phone = '',
 ): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   const supabase = await supabaseServer();
@@ -82,7 +96,7 @@ export async function stopSession(
   payment: PaymentMethod,
   settledAmount?: number,
 ): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   let amount: number | null = null;
@@ -111,7 +125,7 @@ export async function stopSession(
  * group that goes 1 → 2 → 4 pays each stretch at its own price.
  */
 export async function setSessionPlayers(sessionId: string, players: number): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   const heads = Math.trunc(players);
@@ -135,7 +149,7 @@ export async function setSessionPlayers(sessionId: string, players: number): Pro
  * pausing twice inside a minute is not free.
  */
 export async function pauseSession(sessionId: string): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   const supabase = await supabaseServer();
@@ -147,7 +161,7 @@ export async function pauseSession(sessionId: string): Promise<Result> {
 }
 
 export async function resumeSession(sessionId: string): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   const supabase = await supabaseServer();
@@ -168,7 +182,7 @@ export async function resumeSession(sessionId: string): Promise<Result> {
  * unless a manager or owner is asking.
  */
 export async function cancelSession(sessionId: string, reason = ''): Promise<Result> {
-  const { error: denied } = await guard();
+  const denied = await signedIn();
   if (denied) return { error: denied };
 
   const supabase = await supabaseServer();
