@@ -1,6 +1,6 @@
 'use client';
 
-import { useOptimistic, useState, useTransition } from 'react';
+import { useEffect, useOptimistic, useState, useTransition } from 'react';
 
 import {
   cancelSession,
@@ -137,6 +137,29 @@ export function StationCard({ station, now }: Props) {
       (session.segment_started_at ? runningAmount(session.segment_rate, session.segment_started_at, now) : 0)
     : 0;
   const paused = Boolean(session?.paused);
+  /**
+   * The running amount can face the guests' side of the counter; this hides it
+   * on the card face only. Remembered per bay on this device; the bill panel
+   * always shows the real figure, because that is where money is taken.
+   */
+  const [priceHidden, setPriceHidden] = useState(false);
+  const priceKey = `lvlup:hide-price:${station.id}`;
+  useEffect(() => {
+    try {
+      setPriceHidden(window.localStorage.getItem(priceKey) === '1');
+    } catch {
+      // storage blocked: the price simply starts visible
+    }
+  }, [priceKey]);
+  const togglePrice = () => {
+    const next = !priceHidden;
+    setPriceHidden(next);
+    try {
+      window.localStorage.setItem(priceKey, next ? '1' : '0');
+    } catch {
+      // not remembered, still toggled for now
+    }
+  };
   const [pending, run] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [billing, setBilling] = useState(false);
@@ -264,10 +287,22 @@ export function StationCard({ station, now }: Props) {
                     agree with the bill */}
                 {formatElapsed(playedSeconds(session.segments, session.started_at, now))}
               </p>
-              <p className="font-mono text-xl leading-none tabular-nums text-paper">
-                {/* the snapshot, not the station: a rate change mid-session must not change the bill */}
-                {rupees(quoted)}
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="font-mono text-xl leading-none tabular-nums text-paper" aria-live="off">
+                  {/* the snapshot, not the station: a rate change mid-session must not change the bill */}
+                  {priceHidden ? '₹ ••••' : rupees(quoted)}
+                </p>
+                <button
+                  type="button"
+                  onClick={togglePrice}
+                  aria-pressed={priceHidden}
+                  aria-label={priceHidden ? 'Show price' : 'Hide price'}
+                  title={priceHidden ? 'Show price' : 'Hide price'}
+                  className="inline-flex min-h-9 min-w-9 items-center justify-center border border-edge text-dim transition-colors hover:border-edge-hi hover:text-paper"
+                >
+                  <EyeIcon off={priceHidden} />
+                </button>
+              </div>
             </div>
 
             {paused ? (
@@ -294,7 +329,7 @@ export function StationCard({ station, now }: Props) {
                 {session.segments.map((segment, i) => (
                   <span key={segment.started_at}>
                     {i ? ' + ' : ''}
-                    {segmentLine(segment, now)}
+                    {segmentLine(segment, now, priceHidden)}
                   </span>
                 ))}
               </p>
@@ -600,14 +635,25 @@ export function StationCard({ station, now }: Props) {
 }
 
 /** One stretch of a session, as it reads on the card: `2p 15m ₹63`. A gap between two of them is a pause. */
-function segmentLine(segment: SessionSegment, now: number): string {
+function segmentLine(segment: SessionSegment, now: number, hideAmount = false): string {
   const minutes = segment.ended_at
     ? segment.billed_minutes ?? 0
     : billedMinutes(segment.started_at, now);
   const amount = segment.ended_at
     ? segment.amount ?? 0
     : Math.round((segment.rate_per_hour * minutes) / 60);
-  return `${segment.players}p ${minutes}m ${rupees(amount)}`;
+  return hideAmount ? `${segment.players}p ${minutes}m` : `${segment.players}p ${minutes}m ${rupees(amount)}`;
+}
+
+/** Open eye shows the price; crossed eye means it is hidden. Stroke only, so it takes the button's colour. */
+function EyeIcon({ off }: { off: boolean }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+      {off ? <path d="M3 3l18 18" /> : null}
+    </svg>
+  );
 }
 
 /** The − and + beside a running head count. Square, thumb-sized, no label of its own. */
