@@ -19,12 +19,16 @@ const DAY_NAMES = [
   'Saturday',
 ] as const;
 
-/** Schema.org wants "23:59" rather than "24:00" for a midnight close. */
+/**
+ * Schema.org wants "23:59" rather than "24:00" for a midnight close. A close
+ * past midnight ("25:00") is written on the clock ("01:00"): a close earlier
+ * than the open reads as the next morning.
+ */
 function schemaTime(time: string): string {
   const [h, m] = time.split(':').map(Number);
   // 24:00 is the same instant as 00:00, which reads as "closes before it opens";
   // Google's guidance is to write a midnight close as 23:59 instead.
-  if (h >= 24 && m === 0) return '23:59';
+  if (h === 24 && m === 0) return '23:59';
   const hour = h % 24;
   return `${String(hour).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }

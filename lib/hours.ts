@@ -87,6 +87,16 @@ export function istDay(now: Date = new Date()): number {
 export function openState(now: Date = new Date()): OpenState {
   const { day, minutes } = istNow(now);
 
+  // still inside yesterday's late session? Checked first: at 00:30 today has
+  // not opened yet, but yesterday's 1 am close means the lounge is open
+  const yesterday = forDay((day + 6) % 7);
+  if (yesterday?.closes) {
+    const overflow = toMinutes(yesterday.closes) - 24 * 60;
+    if (overflow > 0 && minutes < overflow) {
+      return { open: true, closesAt: formatTime(yesterday.closes), opensAt: null };
+    }
+  }
+
   const today = forDay(day);
   if (today?.opens && today.closes) {
     const opens = toMinutes(today.opens);
@@ -96,15 +106,6 @@ export function openState(now: Date = new Date()): OpenState {
     }
     if (minutes < opens) {
       return { open: false, closesAt: null, opensAt: formatTime(today.opens) };
-    }
-  }
-
-  // still inside yesterday's late session?
-  const yesterday = forDay((day + 6) % 7);
-  if (yesterday?.closes) {
-    const overflow = toMinutes(yesterday.closes) - 24 * 60;
-    if (overflow > 0 && minutes < overflow) {
-      return { open: true, closesAt: formatTime(yesterday.closes), opensAt: null };
     }
   }
 
